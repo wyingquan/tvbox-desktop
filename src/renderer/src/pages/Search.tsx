@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { VodCard } from '@/components/VodCard'
@@ -6,6 +6,17 @@ import { Icon } from '@/components/icons'
 import { mergeResults, useApp } from '@/store/useApp'
 import { normalizeName } from '@/utils/normalize'
 import type { CategoryBucket } from '@shared/types'
+
+/** 已经预热过的分类页，避免同一个 chip 反复触发 */
+const warmed = new Set<string>()
+
+/** 鼠标划过就先在后台把这页抓下来：真点进去时通常已经命中缓存，秒出 */
+function warm(bucket: string, sub = '', year = ''): void {
+  const key = `${bucket}::${sub}::${year}`
+  if (warmed.has(key) || !bucket) return
+  warmed.add(key)
+  void window.api.category.prefetch(bucket, sub, 1, year)
+}
 
 export function Search(): JSX.Element {
   const [params, setParams] = useSearchParams()
@@ -18,13 +29,25 @@ export function Search(): JSX.Element {
   const loadCategories = useApp((s) => s.loadCategories)
   const browse = useApp((s) => s.browse)
   const browseCategory = useApp((s) => s.browseCategory)
-  const browseMore = useApp((s) => s.browseMore)
+  const goToPage = useApp((s) => s.goToPage)
+  const setPerScreen = useApp((s) => s.setPerScreen)
+  const prefetchPage = useApp((s) => s.prefetchPage)
   const clearBrowse = useApp((s) => s.clearBrowse)
   const filterCommentary = useApp((s) => s.settings?.filterCommentary ?? true)
   const updateSettings = useApp((s) => s.updateSettings)
 
   const wdParam = params.get('wd') ?? ''
   const [siteFilter, setSiteFilter] = useState<string | null>(null)
+  /** 用户主动点了「分类目录」：这时不自动选分类，让他自己挑 */
+  const [catalogOpen, setCatalogOpen] = useState(false)
+  /** 分类浏览的结果用「只有标题」的紧凑列表显示（图片要加载，翻页时慢，标题更快扫） */
+  const [titleOnly, setTitleOnly] = useState(
+    () => localStorage.getItem('tvbox.browseTitleOnly') === '1'
+  )
+  const switchView = (only: boolean): void => {
+    setTitleOnly(only)
+    localStorage.setItem('tvbox.browseTitleOnly', only ? '1' : '0')
+  }
   /** 已经发起过的关键词，避免 URL 变化重复触发 */
   const lastRun = useRef('')
 
@@ -49,6 +72,19 @@ export function Search(): JSX.Element {
     void loadCategories()
   }, [wdParam, categories.length, categoriesLoading, loadCategories])
 
+  // 进页面就直接是三行筛选：默认落到第一个大类（电影）。
+  // 不选「全部」——那要把该大类下每个子分类都查一遍，慢得多。
+  const autoPicked = useRef('')
+  useEffect(() => {
+    if (wdParam || catalogOpen) return
+    if (browse.bucket || browse.running || !categories.length) return
+    const first = categories[0]
+    if (autoPicked.current === first.name) return
+    autoPicked.current = first.name
+    const sub = first.subs.length > 1 ? first.subs[0].name : ''
+    void browseCategory(first.name, sub)
+  }, [wdParam, catalogOpen, browse.bucket, browse.running, categories, browseCategory])
+
   // 从「搜索结果」切回「分类目录」时把上一次的搜索结果收掉
   const hadWd = useRef('')
   useEffect(() => {
@@ -72,11 +108,13 @@ export function Search(): JSX.Element {
     map: new Map(),
     seq: 0
   })
-  const orderKey = `${browse.bucket}::${browse.sub}`
+  // runAt 让「同一个分类再点一次」也换一把新钥匙，从而重建名次表；
+  // 只靠 bucket::sub 的话再点一次是同一个键，会沿用上一轮的旧名次。
+  const orderKey = `${browse.bucket}::${browse.sub}::${browse.runAt}`
+  // 第一页也传：边取边显示时，新回来的站点只能把新片子追加在后面，
+  // 已经上屏的卡片不会被「源数变了」挤得满屏乱跳。
   const previousOrder =
-    isBrowsing && browse.page > 1 && orderRef.current.key === orderKey
-      ? orderRef.current.map
-      : undefined
+    isBrowsing && orderRef.current.key === orderKey ? orderRef.current.map : undefined
 
   const { merged, hidden } = useMemo(
     () =>
@@ -95,7 +133,7 @@ export function Search(): JSX.Element {
   // 只看 key 会沿用上一轮留下的名次，翻页时照样按旧名次重排。
   useEffect(() => {
     const order = orderRef.current
-    if (order.key !== orderKey || browse.page <= 1) {
+    if (order.key !== orderKey) {
       order.key = orderKey
       order.map = new Map()
       order.seq = 0
@@ -104,17 +142,28 @@ export function Search(): JSX.Element {
       const k = normalizeName(v.vod_name)
       if (!order.map.has(k)) order.map.set(k, order.seq++)
     }
-  }, [merged, orderKey, browse.page])
+  }, [merged, orderKey])
 
-  const visible = siteFilter ? merged.filter((v) => v.allSiteKeys.includes(siteFilter)) : merged
+  const filtered = siteFilter ? merged.filter((v) => v.allSiteKeys.includes(siteFilter)) : merged
+  // 分类浏览是「一屏一页」：按列表区域的宽高算出能放几张，一页就铺这几张。
+  // 搜索态保持原来的整份列表往下滚，不受分页影响。
+  // 一页就是源的一页，整页铺出来（标题模式下正好铺满一屏再往下滚一点）
+  const visible = filtered
 
   const okSites = source.filter((r) => r.ok)
   const failedSites = source.filter((r) => !r.ok)
   const hitCount = okSites.reduce((sum, r) => sum + r.list.length, 0)
 
+  /** 从某个分类退回目录列表（不清关键词，搜索态下这个按钮不出现） */
+  function backToCatalog(): void {
+    setCatalogOpen(true)
+    clearBrowse()
+  }
+
   function clearResults(): void {
     lastRun.current = ''
     clearSearch()
+    setCatalogOpen(true)
     clearBrowse()
     setParams({}, { replace: true })
   }
@@ -122,37 +171,81 @@ export function Search(): JSX.Element {
   const busy = isBrowsing ? browse.running : search.running
   const progressTotal = search.total || usable.length
 
-  // ---------- 向下滚动自动加载 ----------
-  // 分类浏览一页只有 30 条，翻页全靠滚到底。用 IntersectionObserver 把「哨兵是否
-  // 进入视口下方 500px」记成一个布尔值，再在 effect 里判断要不要真的发请求——
-  // 不直接在回调里发请求，是因为「加载完新一页后哨兵可能还在视口里」这种情况
-  // 不会产生新的交叉事件，光靠回调会卡住不再继续加载。
-  const sentinelRef = useRef<HTMLDivElement | null>(null)
-  const [atBottom, setAtBottom] = useState(false)
-  // 必须和下面哨兵 div 的渲染条件完全一致：哨兵只在「已经选了大类且这一大类
-  // 首页加载完了」时才进 DOM。要是这里漏掉 !browse.running，effect 会在首屏还在
-  // 请求、div 尚未挂载时就跑一次，拿到空 ref 直接返回；等 running 变 false、div
-  // 真的出现时依赖没变、effect 不再重跑，观察器就永远没被挂上——表现为滚动到底
-  // 什么都不发生。
-  const sentinelVisible = isBrowsing && Boolean(browse.bucket) && !browse.running
-  const canLoadMore =
-    sentinelVisible && !browse.error && browse.page < browse.pageCount && !busy
-
-  useEffect(() => {
-    const el = sentinelRef.current
+  // ---------- 一屏一页：按列表区域宽高量出「一屏能放几张」 ----------
+  // 量的时候不看内容（内容多少取决于上一轮量出来的结果），只看容器：
+  // 能用的高度 = 视口高 − 网格顶部 − 底部翻页条 − 一点呼吸空间。
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  const CARD_MIN = 128
+  const TITLE_COL_MIN = 320
+  const TITLE_ROW_H = 33 // 32px 行高 + 1px 分割线
+  /** 不同显示模式共用的量尺，量完写进 store 的 perScreen */
+  const measure = useCallback((): void => {
+    const el = gridRef.current
     if (!el) return
-    const io = new IntersectionObserver(
-      (entries) => setAtBottom(entries.some((e) => e.isIntersecting)),
-      { rootMargin: '500px 0px' }
-    )
-    io.observe(el)
-    return () => io.disconnect()
-  }, [sentinelVisible, browse.bucket, browse.sub])
+    const width = el.clientWidth || 0
+    // 刚切换模式时容器可能还没排好，量到个很窄的中间值会把「一屏几张」算小，
+    // 而算小之后内容变少、更难触发重新量，界面就一直是稀疏的。窄值直接忽略。
+    if (width < 320) return
+    const styles = getComputedStyle(el)
+    const gapX = Number.parseFloat(styles.columnGap) || 16
+    const gapY = Number.parseFloat(styles.rowGap) || 16
+    const top = el.getBoundingClientRect().top
+    const pagerH = document.querySelector('.pager')?.getBoundingClientRect().height ?? 48
+    const availH = Math.max(32, window.innerHeight - top - pagerH - 12)
+    if (titleOnly) {
+      const cols = Math.max(1, Math.floor((width + gapX) / (TITLE_COL_MIN + gapX)))
+      const rows = Math.max(1, Math.floor((availH + 1) / TITLE_ROW_H))
+      setPerScreen(cols * rows)
+      return
+    }
+    const cols = Math.max(1, Math.floor((width + gapX) / (CARD_MIN + gapX)))
+    const cardW = (width - gapX * (cols - 1)) / cols
+    // 行高优先量真实卡片（海报 2:3 + 两行标题 + 源标签，跟估算差得不少），
+    // 一张都还没渲染出来时才退回按宽度估。
+    const card = el.querySelector('.vod-card')
+    const cardH = card ? card.getBoundingClientRect().height : 0
+    // 海报 2:3（= 宽度 × 1.5）+ 两行标题与源标签 ≈ 78px
+    const rowH = (cardH > 40 ? cardH : cardW * 1.5 + 78) + gapY
+    const rows = Math.max(1, Math.floor((availH + gapY) / rowH))
+    setPerScreen(cols * rows)
+  }, [titleOnly, setPerScreen])
 
   useEffect(() => {
-    if (!atBottom || !canLoadMore || browse.loadingMore) return
-    void browseMore()
-  }, [atBottom, canLoadMore, browse.loadingMore, browse.page, browseMore])
+    if (!isBrowsing) return
+    // 等一帧：刚切换模式时新容器还没量到真实高度
+    let raf = 0
+    const run = (): void => {
+      raf = requestAnimationFrame(() => measure())
+    }
+    // 立刻量一次，再把两帧后的、100ms 后的各补一次：
+    // 刚切模式时容器高度还没稳定，只量一次很容易拿到旧值
+    measure()
+    run()
+    const timers = [80, 200, 450, 900].map((ms) => setTimeout(measure, ms))
+    const el = gridRef.current
+    if (!el) {
+      return () => {
+        cancelAnimationFrame(raf)
+        timers.forEach(clearTimeout)
+      }
+    }
+    const ro = new ResizeObserver(run)
+    ro.observe(el)
+    window.addEventListener('resize', run)
+    return () => {
+      cancelAnimationFrame(raf)
+      timers.forEach(clearTimeout)
+      ro.disconnect()
+      window.removeEventListener('resize', run)
+    }
+  }, [isBrowsing, browse.bucket, browse.sub, browse.year, catalogOpen, titleOnly, measure])
+
+  // 每换过一页/换过一屏都再量一次：字号、行数、翻页条高度都可能变
+  useEffect(() => {
+    if (!isBrowsing) return
+    const t = setTimeout(measure, 60)
+    return () => clearTimeout(t)
+  }, [isBrowsing, browse.page, browse.loadingMore, browse.pageCount, measure])
 
   return (
     <div className="page">
@@ -174,10 +267,33 @@ export function Search(): JSX.Element {
               正在搜索 {search.done}/{progressTotal}
             </span>
           ) : null}
+          {isBrowsing && browse.bucket ? (
+            <button type="button" className="btn btn-sm" onClick={backToCatalog}>
+              <Icon name="grid" size={13} /> 分类目录
+            </button>
+          ) : null}
           {!isBrowsing || browse.bucket ? (
             <button type="button" className="btn btn-sm" onClick={clearResults}>
               清空结果
             </button>
+          ) : null}
+          {isBrowsing ? (
+            <span className="seg">
+              <button
+                type="button"
+                className={`seg-item ${titleOnly ? '' : 'active'}`}
+                onClick={() => switchView(false)}
+              >
+                <Icon name="grid" size={13} /> 海报
+              </button>
+              <button
+                type="button"
+                className={`seg-item ${titleOnly ? 'active' : ''}`}
+                onClick={() => switchView(true)}
+              >
+                <Icon name="file" size={13} /> 标题
+              </button>
+            </span>
           ) : null}
           <button
             type="button"
@@ -204,7 +320,7 @@ export function Search(): JSX.Element {
         />
       ) : null}
 
-      {usable.length && isBrowsing ? (
+      {usable.length && isBrowsing && !browse.bucket ? (
         <CategoryBar
           categories={categories}
           loading={categoriesLoading}
@@ -215,6 +331,7 @@ export function Search(): JSX.Element {
             const bucket = categories.find((c) => c.name === name)
             void browseCategory(name, bucket && bucket.subs.length > 1 ? bucket.subs[0].name : '')
           }}
+          onPickSub={(name, sub) => void browseCategory(name, sub)}
         />
       ) : null}
 
@@ -247,18 +364,40 @@ export function Search(): JSX.Element {
       ) : null}
 
       {usable.length && (busy || source.length) ? (
-        visible.length ? (
-          <div className="poster-grid">
+        visible.length && isBrowsing && titleOnly ? (
+          <div className="title-list" ref={gridRef}>
+            {visible.map((vod) => (
+              <Link
+                key={`${vod.siteKey}-${vod.vod_id}`}
+                className="title-row"
+                to={{
+                  pathname: `/detail/${encodeURIComponent(vod.siteKey)}/${encodeURIComponent(vod.vod_id)}`
+                }}
+                title={vod.vod_name}
+              >
+                <span className="title-name">{vod.vod_name}</span>
+                {vod.vod_remarks ? <span className="title-extra">{vod.vod_remarks}</span> : null}
+                {vod.vod_score && Number(vod.vod_score) > 0 ? (
+                  <span className="title-score">{vod.vod_score}</span>
+                ) : null}
+                <span className="title-site">{vod.siteName}</span>
+              </Link>
+            ))}
+          </div>
+        ) : visible.length ? (
+          <div className="poster-grid" ref={gridRef}>
             {visible.map((vod) => (
               <VodCard key={`${vod.siteKey}-${vod.vod_id}`} vod={vod} />
             ))}
           </div>
         ) : (
           <EmptyState
-            title={busy ? '正在加载…' : '这里还没有内容'}
+            title={busy || (isBrowsing && browse.loadingMore) ? '正在加载…' : '这里还没有内容'}
             desc={
-              busy
-                ? '还有站点在返回数据，结果会陆续出现。'
+              busy || (isBrowsing && browse.loadingMore)
+                ? isBrowsing && browse.total
+                  ? `已返回 ${browse.done}/${browse.total} 个站点，结果会陆续出现。`
+                  : '还有站点在返回数据，结果会陆续出现。'
                 : isBrowsing
                   ? '换个分类试试，或者到「影视源」页测试站点是否可用。'
                   : '换个关键词试试，或者检查站点是否可用。'
@@ -267,27 +406,15 @@ export function Search(): JSX.Element {
         )
       ) : null}
 
-      {isBrowsing && browse.bucket && !browse.running ? (
-        <div className="load-more" ref={sentinelRef}>
-          {browse.error ? (
-            <>
-              <span className="text-3 fs-13">下一页加载失败：{browse.error}</span>
-              <button type="button" className="btn" onClick={() => void browseMore()}>
-                <Icon name="refresh" size={13} />
-                重试
-              </button>
-            </>
-          ) : browse.loadingMore ? (
-            <span className="text-3 fs-13 hstack" style={{ gap: 8 }}>
-              <span className="spin" />
-              正在加载第 {browse.page + 1} / {browse.pageCount} 页…
-            </span>
-          ) : browse.page < browse.pageCount ? (
-            <span className="text-3 fs-13">向下滚动自动加载 · 第 {browse.page} / {browse.pageCount} 页</span>
-          ) : (
-            <span className="text-3 fs-13">已经到底了 · 共 {browse.page} 页</span>
-          )}
-        </div>
+      {isBrowsing && browse.bucket ? (
+        <Pager
+          page={Math.max(1, browse.page)}
+          pageCount={Math.max(1, browse.pageCount)}
+          loading={browse.loadingMore || browse.running}
+          error={browse.error}
+          onGo={(p) => void goToPage(p)}
+          onPrefetch={prefetchPage}
+        />
       ) : null}
 
       {!busy && source.length && failedSites.length ? (
@@ -312,13 +439,7 @@ export function Search(): JSX.Element {
   )
 }
 
-/** 大类下有多少个站点能查（一个站点可能在多个子分类里出现，要去重） */
-function bucketSites(bucket: CategoryBucket | undefined): number {
-  if (!bucket) return 0
-  return new Set(bucket.subs.flatMap((s) => s.sites.map((x) => x.siteKey))).size
-}
-
-/** 目录页的副标题：说明有多少个站点能读出来分类 */
+/** 目录页的副标题：有多少站点在返回内容、已经回来几个 */
 function BrowseSub(): JSX.Element {
   const categories = useApp((s) => s.categories)
   const browse = useApp((s) => s.browse)
@@ -327,48 +448,101 @@ function BrowseSub(): JSX.Element {
     const picked = browse.sub
       ? (bucket?.subs.filter((s) => s.name === browse.sub) ?? [])
       : (bucket?.subs ?? [])
-    const siteCount = new Set(picked.flatMap((s) => s.sites.map((x) => x.siteKey))).size
+    const fromDir = new Set(picked.flatMap((s) => s.sites.map((x) => x.siteKey))).size
+    // 目录里的站点数是缓存快照，实际这一页要问几个站点以主进程回的 total 为准
+    const siteCount = browse.total || fromDir
+    const loaded = browse.results.reduce((n, r) => n + (r.ok ? r.list.length : 0), 0)
     return (
       <>
         「{browse.bucket}
-        {browse.sub ? ` · ${browse.sub}` : ''}」· 来自 {siteCount} 个站点 · 累计{' '}
-        {browse.results.reduce((n, r) => n + r.list.length, 0)} 条
+        {browse.sub ? ` · ${browse.sub}` : ''}」· 来自 {siteCount} 个站点 · 累计 {loaded} 条
+        {browse.running ? (
+          <span className="text-3">
+            {' '}
+            · 已返回 {browse.done}/{browse.total || siteCount} 个站点
+          </span>
+        ) : null}
       </>
     )
   }
-  return <>按类型浏览各个影视源的内容，选一个分类开始</>
+  return <>按类型浏览各个影视源的内容，点一个分类或子分类开始；结果会边取边显示</>
 }
 
-/** 选中大类之后，在它下面再列一排子分类 */
+const YEAR_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: '', label: '全部年份' },
+  { key: '2026', label: '2026' },
+  { key: '2025', label: '2025' },
+  { key: '2024', label: '2024' },
+  { key: '2023', label: '2023' },
+  { key: '2022', label: '2022' },
+  { key: 'older', label: '2021 及更早' }
+]
+
+/**
+ * 三行筛选：大类一行、当前大类的子分类一行、上映年份一行。
+ * 换大类不用回目录页。
+ */
 function SubBar(): JSX.Element | null {
   const categories = useApp((s) => s.categories)
   const browse = useApp((s) => s.browse)
   const browseCategory = useApp((s) => s.browseCategory)
 
   const bucket = categories.find((c) => c.name === browse.bucket)
-  if (!bucket || bucket.subs.length < 2) return null
+  if (!bucket) return null
+
+  const year = browse.year ?? ''
+  const pick = (name: string, sub: string): void => void browseCategory(name, sub, year)
 
   return (
-    <div className="chips sub-bar">
-      <button
-        type="button"
-        className={`chip ${browse.sub ? '' : 'active'}`}
-        onClick={() => void browseCategory(bucket.name, '')}
-      >
-        全部
-      </button>
-      {bucket.subs.map((s) => (
+    <div className="browse-filters">
+      <div className="chips filter-row bucket-bar">
+        {categories.map((c) => (
+          <button
+            key={c.name}
+            type="button"
+            className={`chip ${c.name === browse.bucket ? 'active' : ''}`}
+            onMouseEnter={() => warm(c.name, '', year)}
+            onClick={() => pick(c.name, '')}
+          >
+            {c.name}
+          </button>
+        ))}
+      </div>
+      <div className="chips filter-row subs-bar">
         <button
-          key={s.name}
           type="button"
-          className={`chip ${browse.sub === s.name ? 'active' : ''}`}
-          title={`${s.sites.length} 个站点里有这个子分类`}
-          onClick={() => void browseCategory(bucket.name, browse.sub === s.name ? '' : s.name)}
+          className={`chip ${browse.sub ? '' : 'active'}`}
+          onMouseEnter={() => warm(bucket.name, '', year)}
+          onClick={() => pick(bucket.name, '')}
         >
-          {s.name}
-          <span className="chip-count">{s.sites.length}</span>
+          全部
         </button>
-      ))}
+        {bucket.subs.map((sub) => (
+          <button
+            key={sub.name}
+            type="button"
+            className={`chip ${browse.sub === sub.name ? 'active' : ''}`}
+            title={sub.name}
+            onMouseEnter={() => warm(bucket.name, sub.name, year)}
+            onClick={() => pick(bucket.name, browse.sub === sub.name ? '' : sub.name)}
+          >
+            {sub.name}
+          </button>
+        ))}
+      </div>
+      <div className="chips filter-row year-bar">
+        <span className="year-label">上映年份</span>
+        {YEAR_OPTIONS.map((opt) => (
+          <button
+            key={opt.key || 'all'}
+            type="button"
+            className={`chip chip-sm ${year === opt.key ? 'active' : ''}`}
+            onClick={() => void browseCategory(browse.bucket, browse.sub, opt.key)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
     </div>
   )
 }
@@ -377,16 +551,19 @@ function CategoryBar({
   categories,
   loading,
   active,
-  onPick
+  onPick,
+  onPickSub
 }: {
   categories: CategoryBucket[]
   loading: boolean
   active: string
   onPick: (name: string) => void
+  /** 直接点某个子分类，跳过「大类 → 再选子分类」这一步 */
+  onPickSub: (name: string, sub: string) => void
 }): JSX.Element {
   if (loading && !categories.length) {
     return (
-      <div className="cat-bar">
+      <div className="cat-list">
         <span className="text-3 fs-13 hstack" style={{ gap: 8 }}>
           <span className="spin" /> 正在读取各站点的分类…
         </span>
@@ -395,28 +572,126 @@ function CategoryBar({
   }
   if (!categories.length) {
     return (
-      <div className="cat-bar">
+      <div className="cat-list">
         <span className="text-3 fs-13">
           没有读到分类目录。只有苹果CMS类型的站点支持分类浏览，可以先到「影视源」页测试一下站点。
         </span>
       </div>
     )
   }
+  // 默认就是一屏分类列表：一行一个大类，行内直接列出它的子分类，点哪个进哪个
   return (
-    <div className="cat-grid">
+    <div className="cat-list">
       {categories.map((c) => (
-        <button
-          key={c.name}
-          type="button"
-          className={`cat-card ${active === c.name ? 'active' : ''}`}
-          onClick={() => onPick(c.name)}
-        >
-          <span className="cat-name">{c.name}</span>
-          <span className="cat-meta">
-            {bucketSites(c)} 个源 · {c.subs.length} 个子分类
-          </span>
-        </button>
+        <div className={`cat-row${active === c.name ? ' active' : ''}`} key={c.name}>
+          <button
+            type="button"
+            className="cat-row-head"
+            onMouseEnter={() => warm(c.name)}
+            onClick={() => onPick(c.name)}
+          >
+            <span className="cat-name">{c.name}</span>
+            <span className="cat-meta">
+              {c.subs.length} 个子分类
+            </span>
+            <span className="cat-go">
+              <Icon name="chevron-right" size={14} />
+            </span>
+          </button>
+          <div className="cat-subs">
+            {c.subs.map((sub) => (
+              <button
+                key={sub.name}
+                type="button"
+                className="chip chip-sm"
+                title={sub.name}
+                onMouseEnter={() => warm(c.name, sub.name)}
+                onClick={() => onPickSub(c.name, sub.name)}
+              >
+                {sub.name}
+              </button>
+            ))}
+          </div>
+        </div>
       ))}
+    </div>
+  )
+}
+
+/**
+ * 页码条：上一页 / 页码 / 下一页。
+ * 页码太多时只显示当前页附近的一段，两端用「1 …」「… 末页」收边。
+ */
+function Pager({
+  page,
+  pageCount,
+  loading,
+  error,
+  onGo,
+  onPrefetch
+}: {
+  page: number
+  pageCount: number
+  loading: boolean
+  error?: string
+  onGo: (page: number) => void
+  onPrefetch?: (page: number) => void
+}): JSX.Element {
+  const nums: Array<number | '…'> = []
+  const push = (n: number | '…'): void => {
+    if (nums[nums.length - 1] !== n) nums.push(n)
+  }
+  const window = 2
+  for (let n = 1; n <= pageCount; n++) {
+    if (n === 1 || n === pageCount || Math.abs(n - page) <= window) push(n)
+    else if (Math.abs(n - page) === window + 1) push('…')
+  }
+
+  return (
+    <div className="pager">
+      <button type="button" className="btn btn-sm" disabled={page <= 1 || loading} onClick={() => onGo(page - 1)}>
+        <Icon name="chevron-left" size={13} /> 上一页
+      </button>
+      <div className="pager-nums">
+        {nums.map((n, i) =>
+          n === '…' ? (
+            <span key={`gap-${i}`} className="text-3 fs-13 pager-gap">
+              …
+            </span>
+          ) : (
+            <button
+              key={n}
+              type="button"
+              className={`pager-num ${n === page ? 'active' : ''}`}
+              disabled={loading}
+              onMouseEnter={() => onPrefetch?.(n)}
+              onClick={() => onGo(n)}
+            >
+              {n}
+            </button>
+          )
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn btn-sm"
+        disabled={page >= pageCount || loading}
+        onMouseEnter={() => onPrefetch?.(page + 1)}
+        onClick={() => onGo(page + 1)}
+      >
+        下一页 <Icon name="chevron-right" size={13} />
+      </button>
+      <span className="text-3 fs-13 hstack" style={{ gap: 6, marginLeft: 4 }}>
+        {loading ? (
+          <>
+            <span className="spin" /> 正在加载第 {page} 页…
+          </>
+        ) : error ? (
+          <span className="text-danger">第 {page} 页加载失败</span>
+        ) : (
+          `共 ${pageCount} 页`
+        )}
+      </span>
     </div>
   )
 }

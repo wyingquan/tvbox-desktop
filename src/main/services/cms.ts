@@ -73,7 +73,14 @@ export function buildCmsUrl(site: Site, query: CmsQuery): string {
  * 拿回来自己合并；这里传多个 id 只是给模板式站点留个兜底。
  * 模板式站点只有一个 {t} 槽位，塞不下多个值，只取第一个叶子。
  */
-export function buildCmsBrowseUrl(site: Site, ac: string, types: string[], pg: number): string {
+export function buildCmsBrowseUrl(
+  site: Site,
+  ac: string,
+  types: string[],
+  pg: number,
+  /** 上映年份过滤：很多苹果CMS 站点认 year 参数，不认的我们自己本地再筛一遍 */
+  year?: string
+): string {
   const api = site.api ?? ''
   // 只要地址里有任何占位符就算模板式。不能只认 {t}：像
   // `...?ac={ac}&pg={pg}&wd={wd}` 这种没有 {t} 的模板，如果走下面的「追加参数」
@@ -81,11 +88,15 @@ export function buildCmsBrowseUrl(site: Site, ac: string, types: string[], pg: n
   // 服务端读到哪一个完全看它先取哪个，等于随机。
   const templated = /\{(ac|wd|kw|key|keyword|pg|page|t|type|typeid|class|ids|id|h)\}/.test(api)
   if (templated) {
-    return buildCmsUrl(site, { ac: ac as CmsQuery['ac'], t: types[0] ?? '', pg })
+    const out = buildCmsUrl(site, { ac: ac as CmsQuery['ac'], t: types[0] ?? '', pg })
+    if (!year) return out
+    const sep = out.includes('?') ? (out.endsWith('?') || out.endsWith('&') ? '' : '&') : '?'
+    return `${out}${sep}year=${encodeURIComponent(year)}`
   }
   const params = new URLSearchParams()
   params.set('ac', ac)
   for (const t of types) if (t) params.append('t', t)
+  if (year) params.set('year', year)
   params.set('pg', String(pg))
   const sep = api.includes('?') ? (api.endsWith('?') || api.endsWith('&') ? '' : '&') : '?'
   return `${api}${sep}${params.toString()}`

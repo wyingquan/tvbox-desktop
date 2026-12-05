@@ -6,6 +6,14 @@ import { Toasts } from '@/components/Toasts'
 import { Icon } from '@/components/icons'
 import { useApp } from '@/store/useApp'
 import { Home } from '@/pages/Home'
+import { Hot } from '@/pages/Hot'
+import { Exclusive } from '@/pages/Exclusive'
+import { Doc } from '@/pages/Doc'
+import { Douban } from '@/pages/Douban'
+import { Actors } from '@/pages/Actors'
+import { Verycd } from '@/pages/Verycd'
+import { Bili } from '@/pages/Bili'
+import { Overseas } from '@/pages/Overseas'
 import { Search } from '@/pages/Search'
 import { Detail } from '@/pages/Detail'
 import { Player } from '@/pages/Player'
@@ -43,6 +51,14 @@ export default function App(): JSX.Element {
         <main className="app-content">
           <Routes>
             <Route path="/" element={noSources ? <FirstRun /> : <Home />} />
+            <Route path="/hot" element={<Hot />} />
+            <Route path="/exclusive" element={<Exclusive />} />
+            <Route path="/doc" element={<Doc />} />
+            <Route path="/douban" element={<Douban />} />
+            <Route path="/verycd" element={<Verycd />} />
+            <Route path="/bili" element={<Bili />} />
+            <Route path="/overseas" element={<Overseas />} />
+            <Route path="/actors" element={<Actors />} />
             <Route path="/search" element={<Search />} />
             <Route path="/detail/:siteKey/:vodId" element={<Detail />} />
             <Route path="/play/:siteKey/:vodId/:lineIndex/:epIndex" element={<Player />} />

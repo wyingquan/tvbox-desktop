@@ -38,8 +38,8 @@ export interface SourcePreset {
 const PUBLIC_CMS: SourcePreset = {
   id: 'public-cms',
   name: '公开可用源（苹果CMS 采集站）',
-  desc: '实测存活的 5 个公开采集接口 + 2 个公开直播源。这类源随时可能失效，失效后在「影视源」「电视直播」页一看便知。',
-  siteCount: 5,
+  desc: '9 个本机实测拉得动的公开采集接口（非凡、红牛、魔都、最大、无尽、闪电、极速、光速、百度）+ 直播源。这类源随时可能失效，失效后在「影视源」「电视直播」页一看便知。',
+  siteCount: 9,
   liveCount: 2,
   config: {
     format: 'tvbox-desktop/1',
@@ -54,31 +54,68 @@ const PUBLIC_CMS: SourcePreset = {
         searchable: 1
       },
       {
-        key: 'lzi',
-        name: '量子资源',
+        // 实测：接口 200，hnyun 给分享页、hnm3u8 给**直链 m3u8**（不用解析接口）。
+        // 视频走百度系国内 CDN，是这批源里唯一一个本机稳定拉得动的。
+        key: 'hnzy',
+        name: '红牛资源',
         type: 'cms',
-        api: 'https://cj.lziapi.com/api.php/provide/vod',
+        api: 'https://www.hongniuzy2.com/api.php/provide/vod',
         searchable: 1
       },
       {
-        key: 'dyttzy',
-        name: '电影天堂资源',
+        // 实测：列表 20 条 / 总量 9.2 万，搜索有结果，modum3u8 线路是直链 m3u8（h264+aac）
+        key: 'mdzy',
+        name: '魔都资源',
         type: 'cms',
-        api: 'https://caiji.dyttzyapi.com/api.php/provide/vod',
+        api: 'https://www.mdzyapi.com/api.php/provide/vod',
         searchable: 1
       },
       {
-        key: 'guangsu',
+        // 实测：总量 12.6 万，搜索 20 条，zuidam3u8 直链可播
+        key: 'zuida',
+        name: '最大资源',
+        type: 'cms',
+        api: 'https://api.zuidapi.com/api.php/provide/vod',
+        searchable: 1
+      },
+      {
+        // 实测：总量 12.6 万，wjm3u8 直链可播（本机 ffprobe 通过）
+        key: 'wujin',
+        name: '无尽资源',
+        type: 'cms',
+        api: 'https://api.wujinapi.com/api.php/provide/vod',
+        searchable: 1
+      },
+      {
+        // 实测：总量 12.6 万，sdm3u8 直链（h264 1080）
+        key: 'sdzy',
+        name: '闪电资源',
+        type: 'cms',
+        api: 'https://sdzyapi.com/api.php/provide/vod',
+        searchable: 1
+      },
+      {
+        // 实测：总量 11.8 万，jsm3u8 直链可播
+        key: 'jszy',
+        name: '极速资源',
+        type: 'cms',
+        api: 'https://jszyapi.com/api.php/provide/vod',
+        searchable: 1
+      },
+      {
+        // 实测：总量 12 万，gsm3u8 直链可播
+        key: 'gszy',
         name: '光速资源',
         type: 'cms',
         api: 'https://api.guangsuapi.com/api.php/provide/vod',
         searchable: 1
       },
       {
-        key: 'subo',
-        name: '素博资源',
+        // 实测：总量 5 万，dbm3u8 直链（部分 CDN 有 jpeg 分片，播放器能解）
+        key: 'bdzy',
+        name: '百度资源',
         type: 'cms',
-        api: 'https://subocaiji.com/api.php/provide/vod',
+        api: 'https://api.apibdzy.com/api.php/provide/vod',
         searchable: 1
       }
     ],
@@ -99,11 +136,8 @@ const PUBLIC_CMS: SourcePreset = {
     tvboxDesktop: {
       home: {
         sections: [
-          { title: '电影 · 最近更新', site: 'dyttzy' },
-          { title: '电影 · 动作片', site: 'ffzy', typeId: 6 },
-          { title: '电视剧 · 国产剧', site: 'lzi', typeId: 13 },
-          { title: '动漫 · 日本', site: 'guangsu', typeId: 42 },
-          { title: '综艺 · 最近更新', site: 'subo' }
+          { title: '电影 · 最近更新', site: 'ffzy' },
+          { title: '电视剧 · 最近更新', site: 'ffzy', typeId: 13 }
         ]
       }
     }

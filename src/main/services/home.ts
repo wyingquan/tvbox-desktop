@@ -1,15 +1,16 @@
-import type { HomeSection, Site } from '@shared/types'
+import type { HomeSection, Site, Vod } from '@shared/types'
 import { asArray, buildCmsBrowseUrl, buildCmsUrl, isCmsOk } from './cms'
 import { fetchText, parseLooseJson } from './http'
 import { cmsItemToVod } from './search'
 import { getSettings } from './settings'
 import { getSites, resolveHeader } from './sites'
 import { getParsed, listSources } from './sources'
+import { readStore, writeStore } from './store'
 
 /** 每个内容位最多放多少条。首页是横向滑动的，太多没必要，也省流量 */
-const LIMIT = 24
+const LIMIT = 48
 /** 首页内容位缓存多久。首页是每次启动都看的第一个页面，不缓存等于每次启动都打一遍所有源 */
-const TTL = 10 * 60 * 1000
+const TTL = 30 * 60 * 1000
 /**
  * 失败的那几条只缓存 1 分钟。
  *
@@ -125,20 +126,36 @@ async function loadSection(plan: Plan): Promise<HomeSection> {
     siteKey: plan.site.key,
     siteName: plan.site.name
   }
-  try {
-    // ac=detail 会连 vod_play_url 一起带回来，点进详情就不用再请求一次
-    const url = plan.typeId
-      ? buildCmsBrowseUrl(plan.site, 'detail', [plan.typeId], 1)
-      : buildCmsUrl(plan.site, { ac: 'detail', pg: 1 })
+  const urlOf = (pg: number): string =>
+    plan.typeId
+      ? buildCmsBrowseUrl(plan.site, 'detail', [plan.typeId], pg)
+      : buildCmsUrl(plan.site, { ac: 'detail', pg })
+
+  /** 拉某一页，失败就返回空数组（首页不该因为第二页挂了整条消失） */
+  const page = async (pg: number): Promise<Vod[]> => {
+    const url = urlOf(pg)
     const text = await fetchText(url, { header: await resolveHeader(plan.site, url) })
     const payload = parseLooseJson(text)
-    if (!isCmsOk(payload)) {
-      const msg = String((payload as Record<string, unknown>)?.msg ?? '') || 'code 非成功'
-      return { ...base, items: [], error: `接口返回异常：${msg}` }
+    if (!isCmsOk(payload)) return []
+    return asArray<Record<string, unknown>>((payload as Record<string, unknown>)?.list).map((item) =>
+      cmsItemToVod(item, plan.site)
+    )
+  }
+
+  try {
+    // ac=detail 会连 vod_play_url 一起带回来，点进详情就不用再请求一次。
+    // 一次多拉两页：界面按屏幕宽度只显示一排，还要能「换一批」，素材得够换。
+    const pages = await Promise.all([page(1), page(2)])
+    const seen = new Set<string>()
+    const items: Vod[] = []
+    for (const list of pages) {
+      for (const vod of list) {
+        if (seen.has(vod.vod_id)) continue
+        seen.add(vod.vod_id)
+        items.push(vod)
+        if (items.length >= LIMIT) break
+      }
     }
-    const items = asArray<Record<string, unknown>>((payload as Record<string, unknown>)?.list)
-      .slice(0, LIMIT)
-      .map((item) => cmsItemToVod(item, plan.site))
     if (!items.length) return { ...base, items: [], error: '这一个内容位没有返回数据' }
     return { ...base, items }
   } catch (err) {
@@ -146,7 +163,34 @@ async function loadSection(plan: Plan): Promise<HomeSection> {
   }
 }
 
-let cache: { sig: string; at: number; sections: HomeSection[] } | null = null
+interface HomeCacheFile {
+  sig: string
+  at: number
+  sections: HomeSection[]
+}
+
+let cache: HomeCacheFile | null = null
+/** 磁盘缓存只读一次 */
+let hydrated = false
+/** 后台刷新正在进行（避免重复打源） */
+let refreshing = false
+
+async function hydrateCache(): Promise<void> {
+  if (hydrated) return
+  hydrated = true
+  const saved = await readStore<HomeCacheFile | null>('home-cache', null)
+  if (saved?.sections?.length) cache = saved
+}
+
+function persistCache(): void {
+  if (cache) writeStore('home-cache', cache)
+}
+
+/** 内容位变了就通知界面，不用用户手动刷新 */
+let onUpdate: ((sections: HomeSection[]) => void) | null = null
+export function setHomeUpdateListener(cb: (sections: HomeSection[]) => void): void {
+  onUpdate = cb
+}
 
 /**
  * 首页内容位。配置里有 `home.sections` 就按配置来，没有就每个可用源给一条「最近更新」。
@@ -155,35 +199,67 @@ let cache: { sig: string; at: number; sections: HomeSection[] } | null = null
  * 不能让整个首页白屏。
  */
 export async function listHomeSections(force = false): Promise<HomeSection[]> {
+  await hydrateCache()
   const { plans, missing } = await buildPlan()
   const sig = plans.map((p) => p.key).join('|')
 
-  if (!force && cache && cache.sig === sig) {
+  // 站点/配置还没就绪（刚启动那一瞬）时，别把空结果当成「今天没有更新」
+  if (!plans.length) return cache ? [...cache.sections] : []
+
+  const fresh = (): boolean => {
+    if (!cache || cache.sig !== sig) return false
     const age = Date.now() - cache.at
-    // 上一次有拉失败的内容位时只用短 TTL，让抖动过的源很快有机会翻身
     const limit = cache.sections.some((s) => s.error) ? ERROR_TTL : TTL
-    if (age < limit) return [...cache.sections, ...missing]
+    return age < limit
   }
 
-  const settings = await getSettings()
-  const concurrency = Math.max(1, Math.min(32, settings.concurrency ?? 8))
-  const sections: HomeSection[] = new Array(plans.length)
-  let cursor = 0
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const index = cursor++
-      if (index >= plans.length) return
-      sections[index] = await loadSection(plans[index])
+  // 命中且没过期：直接给现成的
+  if (!force && fresh()) return [...cache!.sections, ...missing]
+
+  // 过期但手上有旧数据：先把旧的铺出去（首页秒开），后台悄悄刷新，
+  // 刷完通过 homeUpdated 事件把新内容推给界面，用户不用手动点刷新。
+  if (!force && cache && cache.sig === sig) {
+    const stale = [...cache.sections, ...missing]
+    void refresh(plans, sig, missing)
+    return stale
+  }
+
+  return refresh(plans, sig, missing)
+}
+
+/** 真正回源拉一遍所有内容位；完成后写缓存并通知界面 */
+async function refresh(plans: Plan[], sig: string, missing: HomeSection[]): Promise<HomeSection[]> {
+  if (refreshing) return [...(cache?.sections ?? []), ...missing]
+  refreshing = true
+  try {
+    const settings = await getSettings()
+    const concurrency = Math.max(1, Math.min(32, settings.concurrency ?? 8))
+    const sections: HomeSection[] = new Array(plans.length)
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const index = cursor++
+        if (index >= plans.length) return
+        sections[index] = await loadSection(plans[index])
+      }
     }
-  }
-  await Promise.all(Array.from({ length: Math.min(concurrency, plans.length) }, () => worker()))
+    await Promise.all(Array.from({ length: Math.min(concurrency, plans.length) }, () => worker()))
 
-  const filled = sections.filter(Boolean)
-  cache = { sig, at: Date.now(), sections: filled }
-  return [...filled, ...missing]
+    const filled = sections.filter(Boolean)
+    // 一行都没拿到（多半是网络全挂或配置还没就绪）就别覆盖缓存，
+    // 否则首页会被一次失败刷成空白，还得手动点刷新
+    if (!filled.length && cache?.sections.length) return [...cache.sections, ...missing]
+    cache = { sig, at: Date.now(), sections: filled }
+    persistCache()
+    onUpdate?.([...filled, ...missing])
+    return [...filled, ...missing]
+  } finally {
+    refreshing = false
+  }
 }
 
 /** 站点列表变了（换源、启用开关）就得让缓存失效 */
 export function clearHomeCache(): void {
   cache = null
+  writeStore('home-cache', { sig: '', at: 0, sections: [] } satisfies HomeCacheFile)
 }

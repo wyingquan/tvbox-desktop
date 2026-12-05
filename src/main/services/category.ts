@@ -3,6 +3,7 @@ import { buildCmsBrowseUrl, buildCmsUrl, asArray, isCmsOk } from './cms'
 import { fetchText, parseLooseJson } from './http'
 import { cmsItemToVod } from './search'
 import { getSettings } from './settings'
+import { readStore, writeStore } from './store'
 import { getSites, resolveHeader } from './sites'
 
 /**
@@ -135,8 +136,76 @@ interface ClassCacheEntry {
 const CLASS_TTL = 10 * 60 * 1000
 const classCache = new Map<string, ClassCacheEntry>()
 const inflight = new Map<string, Promise<SiteClass[]>>()
+
+/**
+ * 分类页结果缓存。
+ *
+ * 这些采集站基本都是 1~10s 的响应（个别还会挂住十几秒），同一个分类反复进出
+ * 每次都重打一轮没有任何意义。缓存住「分类 + 子分类 + 页码」的成品页，
+ * 8 分钟内再进来直接秒开；过期后照常回源。
+ */
+const BROWSE_TTL = 8 * 60 * 1000
+const browseCache = new Map<string, { at: number; page: CategoryPage }>()
+/** 正在请求中的分类页（同一页不重复打请求） */
+const browseInflight = new Map<string, Promise<CategoryPage>>()
+/** 正在跑的页面里已经到齐的站点（供中途搭车的人立刻看到内容） */
+const browsePartial = new Map<string, { total: number; results: SiteSearchResult[] }>()
 /** 换一次配置源就 +1，用来认出「还在飞的那次请求」属于上一套源 */
 let categoryGeneration = 0
+
+/**
+ * 分类页结果落盘。
+ *
+ * 内存缓存一重启就没了，而「进分类浏览先看到东西」这件事在冷启动时最要紧：
+ * 用户刚打开应用点分类，如果还得等 8 个站点挨个回，那体验跟没缓存一样。
+ * 所以把成品页写进 `category-cache.json`，启动后第一次进分类直接用盘上的，
+ * 同时在后台回源刷新，刷完再把新内容推给界面。
+ */
+const BROWSE_STALE_MAX = 7 * 24 * 60 * 60 * 1000
+const BROWSE_KEEP = 60
+interface BrowseCacheFile {
+  at: number
+  entries: Array<{ key: string; at: number; page: CategoryPage }>
+}
+let browseHydrated: Promise<void> | null = null
+
+function hydrateBrowseCache(): Promise<void> {
+  if (!browseHydrated) {
+    browseHydrated = (async () => {
+      const saved = await readStore<BrowseCacheFile | null>('category-cache', null)
+      if (!saved?.entries?.length) return
+      const now = Date.now()
+      for (const entry of saved.entries) {
+        if (!entry?.key || !entry.page) continue
+        if (now - entry.at > BROWSE_STALE_MAX) continue
+        if (!browseCache.has(entry.key)) browseCache.set(entry.key, { at: entry.at, page: entry.page })
+      }
+    })().catch(() => undefined)
+  }
+  return browseHydrated
+}
+
+function persistBrowseCache(): void {
+  const entries = [...browseCache.entries()]
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, BROWSE_KEEP)
+    .map(([key, value]) => ({ key, at: value.at, page: value.page }))
+  writeStore('category-cache', { at: Date.now(), entries } satisfies BrowseCacheFile)
+}
+
+/** 后台刷新完一页就通知界面换上新内容（用户不用手动再点一次） */
+export interface CategoryPageUpdate {
+  bucket: string
+  sub: string
+  year: string
+  page: number
+  results: SiteSearchResult[]
+  pageCount: number
+}
+let pageUpdateListener: ((update: CategoryPageUpdate) => void) | null = null
+export function setCategoryUpdateListener(cb: (update: CategoryPageUpdate) => void): void {
+  pageUpdateListener = cb
+}
 
 /**
  * 配置源一变就把分类树缓存清掉。
@@ -147,6 +216,13 @@ let categoryGeneration = 0
 export function clearCategoryCache(): void {
   classCache.clear()
   inflight.clear()
+  browseCache.clear()
+  browsePartial.clear()
+  // 盘上的分类树同样作废，否则下次启动还是会把上一套源的目录读回来
+  hydrate = null
+  writeStore('category-trees', { at: 0, trees: {} } satisfies TreeFile)
+  // 分类页结果也一并作废（key 里带代次号，本来也对不上，顺手清干净）
+  writeStore('category-cache', { at: 0, entries: [] } satisfies BrowseCacheFile)
   // inflight.clear() 只是让后来者重新发请求，**已经在飞的那次**跑完照样会
   // 把结果写进 classCache —— 于是上一套源的分类树又盖回来了。用代次号挡住。
   categoryGeneration++
@@ -245,10 +321,39 @@ function collectLeaves(classes: SiteClass[]): Leaf[] {
   return leaves
 }
 
-async function loadClasses(site: Site): Promise<SiteClass[]> {
-  const cached = classCache.get(site.key)
-  if (cached && Date.now() - cached.at < CLASS_TTL) return cached.classes
+interface TreeFile {
+  at: number
+  trees: Record<string, SiteClass[]>
+}
 
+let hydrate: Promise<void> | null = null
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 分类树落盘过就先用盘上的，冷启动时目录页不必干等 9 个站点逐个响应 */
+function hydrateTrees(): Promise<void> {
+  if (!hydrate) {
+    hydrate = (async (): Promise<void> => {
+      const saved = await readStore<TreeFile | null>('category-trees', null)
+      if (!saved?.trees) return
+      for (const [key, classes] of Object.entries(saved.trees)) {
+        if (!classCache.has(key) && classes.length) classCache.set(key, { at: saved.at, classes })
+      }
+    })()
+  }
+  return hydrate
+}
+
+function schedulePersistTrees(): void {
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    const trees: Record<string, SiteClass[]> = {}
+    for (const [key, entry] of classCache) trees[key] = entry.classes
+    writeStore('category-trees', { at: Date.now(), trees } satisfies TreeFile)
+  }, 1500)
+}
+
+/** 真正回源抓一次分类树（带 inflight 去重与代次校验） */
+function fetchClasses(site: Site): Promise<SiteClass[]> {
   const pending = inflight.get(site.key)
   if (pending) return pending
 
@@ -257,12 +362,15 @@ async function loadClasses(site: Site): Promise<SiteClass[]> {
   const task = (async (): Promise<SiteClass[]> => {
     try {
       const url = buildCmsUrl(site, { ac: 'list' })
-      const text = await fetchText(url, { header: await resolveHeader(site, url) })
+      const text = await fetchText(url, { header: await resolveHeader(site, url), timeout: 6 })
       const payload = parseLooseJson(text)
       if (!isCmsOk(payload)) return []
       const classes = normalizeClasses((payload as Record<string, unknown>).class)
       // 期间换过配置源就别写回缓存了，否则上一套源的分类树会盖住新的
-      if (gen === categoryGeneration) classCache.set(site.key, { at: Date.now(), classes })
+      if (gen === categoryGeneration && classes.length) {
+        classCache.set(site.key, { at: Date.now(), classes })
+        schedulePersistTrees()
+      }
       return classes
     } catch {
       // 分类拉不到不该让整个目录页崩掉，当作这个站点没有目录
@@ -274,6 +382,18 @@ async function loadClasses(site: Site): Promise<SiteClass[]> {
 
   inflight.set(site.key, task)
   return task
+}
+
+async function loadClasses(site: Site): Promise<SiteClass[]> {
+  await hydrateTrees()
+  const cached = classCache.get(site.key)
+  if (cached && Date.now() - cached.at < CLASS_TTL) return cached.classes
+  if (cached) {
+    // 过期了也先用旧的把目录撑起来，后台静默更新，不阻塞页面
+    void fetchClasses(site)
+    return cached.classes
+  }
+  return fetchClasses(site)
 }
 
 /** 汇总各站点的分类，按「大类 → 子分类」归并后返回目录 */
@@ -331,17 +451,37 @@ interface SitePage {
   pageCount: number
 }
 
+/** 「2024」精确匹配；「older」表示 2020 年及以前 */
+function matchesYear(vodYear: string, year: string): boolean {
+  const y = Number((vodYear || '').match(/\d{4}/)?.[0] ?? '')
+  if (!y) return false
+  if (year === 'older') return y <= 2020
+  return String(y) === year
+}
+
 async function browseSite(
   site: Site,
   typeIds: string[],
   page: number,
-  limit: number
+  limit: number,
+  year?: string
 ): Promise<SitePage> {
   const started = Date.now()
   try {
     // ac=detail 会把 vod_play_url 一起带回来，详情页就不用再请求一次
-    const url = buildCmsBrowseUrl(site, 'detail', typeIds, page)
-    const text = await fetchText(url, { header: await resolveHeader(site, url) })
+    const url = buildCmsBrowseUrl(site, 'detail', typeIds, page, year)
+    // 分类页是「多点并行、先到先显示」，最怕被某个挂住的站点拖住整体节奏：
+    // 单次只给 7s，超时/网络错再快速重试一次（5s），最坏 12s 出结论。
+    const header = await resolveHeader(site, url)
+    let text: string
+    const t0 = Date.now()
+    try {
+      text = await fetchText(url, { header, timeout: 7 })
+    } catch (err) {
+      // 只有「很快就失败」的才值得立刻重试；已经等满 7s 的超时再试一次只会拖更久
+      if (Date.now() - t0 > 3500) throw err
+      text = await fetchText(url, { header, timeout: 5 })
+    }
     const ms = Date.now() - started
     const payload = parseLooseJson(text)
     if (!isCmsOk(payload)) {
@@ -350,7 +490,13 @@ async function browseSite(
     }
     const body = payload as Record<string, unknown>
     const raw = asArray<Record<string, unknown>>(body.list)
-    const list = raw.slice(0, limit).map((item) => cmsItemToVod(item, site))
+    let vods = raw.map((item) => cmsItemToVod(item, site))
+    // 有的站根本不认 year 参数，那就在这里按 vod_year 自己筛一遍；
+    // 「更早」= 2020 年及以前
+    if (year) {
+      vods = vods.filter((v) => matchesYear(v.vod_year, year))
+    }
+    const list = vods.slice(0, limit)
     // 多数采集站每页固定 20 条，和我们要的 limit 不一定一致，
     // 所以页数优先读接口自己报的 pagecount，读不到才按「这一页满没满」猜
     const reported = Number(body.pagecount)
@@ -396,7 +542,15 @@ function interleave(lists: Vod[][]): Vod[] {
  * 打开某个大类（可选某个子分类）的一页。
  * `sub` 传空串表示「全部」，这时会把该大类下**每个**子分类都查一遍再合并。
  */
-export async function browseCategory(bucket: string, sub = '', page = 1): Promise<CategoryPage> {
+export async function browseCategory(
+  bucket: string,
+  sub = '',
+  page = 1,
+  /** 上映年份：空串=全部，四位年份，或 'older'（2020 及以前） */
+  year = '',
+  /** 每完成一个站点就回调一次，界面可以边取边铺，不必等最慢的那个站点 */
+  onSite?: (result: SiteSearchResult, done: number, total: number) => void
+): Promise<CategoryPage> {
   const categories = await listCategories()
   const target = categories.find((c) => c.name === bucket)
   if (!target) throw new Error(`没有找到「${bucket}」这个分类`)
@@ -404,7 +558,98 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
   const picked = sub ? target.subs.filter((s) => s.name === sub) : target.subs
   if (!picked.length) throw new Error(`「${bucket}」下没有「${sub}」这个子分类`)
 
+  // 命中缓存就立刻返回：界面会一次性铺满，不用再等任何站点
+  await hydrateBrowseCache()
+  const cacheKey = `${categoryGeneration}|${bucket}|${sub}|${year}|${page}`
+  const cached = browseCache.get(cacheKey)
+  const cachedAge = cached ? Date.now() - cached.at : 0
+  if (cached && cachedAge < BROWSE_STALE_MAX) {
+    const total = cached.page.results.length
+    cached.page.results.forEach((r, i) => onSite?.(r, i + 1, total))
+    // 过期的也照给：先把盘上那份铺出来，回源放到后台跑，刷完再推送新的
+    if (cachedAge >= BROWSE_TTL && !browseInflight.has(cacheKey)) {
+      void refreshInBackground(bucket, sub, page, cacheKey, year)
+    }
+    return cached.page
+  }
+
+  // 同一页正在飞的时候再来一次（比如鼠标划过预热 + 真的点进来），直接搭车，
+  // 不要重复打一轮请求。搭车时先把已经回来的站点立刻铺出去，剩下的等它回来。
+  const flying = browseInflight.get(cacheKey)
+  if (flying) {
+    const partial = browsePartial.get(cacheKey)
+    if (partial) {
+      const plan = Math.max(partial.total, partial.results.length)
+      partial.results.forEach((r, i) => onSite?.(r, i + 1, plan))
+    }
+    const done = await flying.catch(() => null)
+    if (done) {
+      const total = Math.max(done.results.length, browsePartial.get(cacheKey)?.results.length ?? 0)
+      done.results.forEach((r, i) => onSite?.(r, i + 1, total))
+      return done
+    }
+  }
+
+  const task = runBrowse(bucket, sub, page, cacheKey, onSite, year)
+  browseInflight.set(cacheKey, task)
+  try {
+    return await task
+  } finally {
+    browseInflight.delete(cacheKey)
+    browsePartial.delete(cacheKey)
+  }
+}
+
+/** 后台预热一个分类页：用户鼠标划过 / 下一步要点时先把结果抓进缓存 */
+export function prefetchCategory(bucket: string, sub = '', page = 1, year = ''): void {
+  void browseCategory(bucket, sub, page, year).catch(() => undefined)
+}
+
+/** 缓存已过期时在后台回源，刷完推送新内容；失败就继续用旧的，界面上不留错误 */
+async function refreshInBackground(
+  bucket: string,
+  sub: string,
+  page: number,
+  cacheKey: string,
+  year: string
+): Promise<void> {
+  const task = runBrowse(bucket, sub, page, cacheKey, undefined, year)
+  browseInflight.set(cacheKey, task)
+  try {
+    await task
+    const latest = browseCache.get(cacheKey)
+    if (latest) {
+      pageUpdateListener?.({
+        bucket,
+        sub,
+        year,
+        page,
+        results: latest.page.results,
+        pageCount: latest.page.pageCount
+      })
+    }
+  } catch {
+    // 后台刷新失败无所谓，手上那份旧数据还能用
+  } finally {
+    browseInflight.delete(cacheKey)
+    browsePartial.delete(cacheKey)
+  }
+}
+
+async function runBrowse(
+  bucket: string,
+  sub: string,
+  page: number,
+  cacheKey: string,
+  onSite?: (result: SiteSearchResult, done: number, total: number) => void,
+  year = ''
+): Promise<CategoryPage> {
   const limit = 30
+  const categories = await listCategories()
+  const target = categories.find((c) => c.name === bucket)
+  if (!target) throw new Error(`没有找到「${bucket}」这个分类`)
+  const picked = sub ? target.subs.filter((s) => s.name === sub) : target.subs
+  if (!picked.length) throw new Error(`「${bucket}」下没有「${sub}」这个子分类`)
   const all = await getSites()
   const byKey = new Map(all.map((s) => [s.key, s]))
 
@@ -426,62 +671,112 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
   }
 
   const settings = await getSettings()
-  const concurrency = Math.max(1, Math.min(32, settings.concurrency ?? 8))
+  // 站点数本来就只有个位数，没必要再排队：一次全发出去，谁先回来谁先上屏。
+  // （settings.concurrency 只作为上限兜底，防止某些源的模板把任务数放大到几十个。）
+  const concurrency = Math.max(1, Math.min(32, jobs.length, Math.max(12, settings.concurrency ?? 8)))
   const pages: SitePage[] = new Array(jobs.length)
   let cursor = 0
+
+  // 同一个站点可能有多个子分类要查，全查完才算这一站「就绪」。
+  // 只有就绪的站点才推给界面，否则中途推出去的一屏会缺类别、后来又整块跳变。
+  const siteTotal = new Map<string, number>()
+  const siteDone = new Map<string, number>()
+  for (const job of jobs) {
+    siteTotal.set(job.siteKey, (siteTotal.get(job.siteKey) ?? 0) + 1)
+    siteDone.set(job.siteKey, 0)
+  }
+  const totalSites = siteTotal.size
+  let doneSites = 0
+  const ready = new Map<string, SiteSearchResult>()
+  browsePartial.set(cacheKey, { total: totalSites, results: [] })
+  /** 站点到齐的先后顺序。最终结果也按这个顺序排，避免「加载完突然重排」 */
+  const readyOrder: string[] = []
+
+  const settle = (siteKey: string, siteName: string): void => {
+    const finished = (siteDone.get(siteKey) ?? 0) + 1
+    siteDone.set(siteKey, finished)
+    if (finished < (siteTotal.get(siteKey) ?? 1)) return
+    const slot = jobs
+      .map((job, i) => ({ job, page: pages[i] }))
+      .filter((x) => x.job.siteKey === siteKey && x.page)
+    const merged = mergeSite(siteKey, siteName, slot.map((x) => x.page.result), limit)
+    ready.set(siteKey, merged)
+    readyOrder.push(siteKey)
+    doneSites++
+    // 中途有人搭车时能立刻看到这些已经到齐的站点
+    browsePartial.set(cacheKey, { total: totalSites, results: readyOrder.map((k) => ready.get(k)!) })
+    onSite?.(merged, doneSites, totalSites)
+  }
+
   const worker = async (): Promise<void> => {
     for (;;) {
       const index = cursor++
       if (index >= jobs.length) return
       const job = jobs[index]
-      pages[index] = await browseSite(job.site, job.ids, page, limit)
+      pages[index] = await browseSite(job.site, job.ids, page, limit, year)
+      settle(job.siteKey, job.siteName)
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()))
 
-  // 按站点归拢，同一站点的多个子分类合并成一条结果（界面上一站一个 chip）
-  const perSite = new Map<string, { siteName: string; results: SiteSearchResult[] }>()
-  for (let i = 0; i < jobs.length; i++) {
-    const slot = perSite.get(jobs[i].siteKey) ?? { siteName: jobs[i].siteName, results: [] }
-    slot.results.push(pages[i].result)
-    perSite.set(jobs[i].siteKey, slot)
-  }
-
-  const results: SiteSearchResult[] = []
   // 一个站点能翻多深，取决于它**最浅**的那个子分类——只有每个子分类都还有第 N 页，
   // 合并出来的第 N 页才是完整的
   const siteDepth: number[] = []
-  for (const [siteKey, slot] of perSite) {
-    const ok = slot.results.filter((r) => r.ok)
-    const list = interleave(ok.map((r) => r.list)).slice(0, limit)
-    if (!list.length) {
-      results.push(
-        slot.results.find((r) => !r.ok) ?? {
-          siteKey,
-          siteName: slot.siteName,
-          ok: false,
-          ms: 0,
-          message: '这个分类下没有返回内容',
-          list: []
-        }
-      )
-      continue
-    }
+  for (const siteKey of readyOrder) {
     const depths = jobs
-      .map((job, i) => (job.siteKey === siteKey ? pages[i].pageCount : 0))
+      .map((job, i) => (job.siteKey === siteKey ? pages[i]?.pageCount ?? 0 : 0))
       .filter((n) => n > 0)
     if (depths.length) siteDepth.push(Math.min(...depths))
-    results.push({
-      siteKey,
-      siteName: slot.siteName,
-      ok: true,
-      ms: Math.max(...slot.results.map((r) => r.ms)),
-      message: `返回 ${list.length} 条`,
-      list
-    })
   }
+
+  const results = readyOrder.map((k) => ready.get(k)!).filter(Boolean)
 
   // 各站点能翻到的深度不一样，取最深的那个，界面上至少能一直翻到某一站到底
   const pageCount = Math.max(page, ...siteDepth)
-  return { page, pageCount, bucket, sub, results }
+  const out: CategoryPage = { page, pageCount, bucket, sub, results }
+  // 只缓存「拿到了内容」的页；整页全失败说明当时网络有问题，不该缓存住坏结果
+  if (results.some((r) => r.ok && r.list.length)) {
+    browseCache.set(cacheKey, { at: Date.now(), page: out })
+    persistBrowseCache()
+    // 简单上限，避免长期翻页把内存堆满
+    if (browseCache.size > 120) {
+      const oldest = [...browseCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 40)
+      for (const [k] of oldest) browseCache.delete(k)
+    }
+  }
+  return out
+}
+
+/**
+ * 把一个站点这页的多条结果（每个子分类一条）合成界面上的一条。
+ * 有内容的按子分类交替穿插，没有内容就如实说明原因。
+ */
+function mergeSite(
+  siteKey: string,
+  siteName: string,
+  results: SiteSearchResult[],
+  limit: number
+): SiteSearchResult {
+  const ok = results.filter((r) => r.ok)
+  const list = interleave(ok.map((r) => r.list)).slice(0, limit)
+  if (!list.length) {
+    return (
+      results.find((r) => !r.ok) ?? {
+        siteKey,
+        siteName,
+        ok: false,
+        ms: 0,
+        message: '这个分类下没有返回内容',
+        list: []
+      }
+    )
+  }
+  return {
+    siteKey,
+    siteName,
+    ok: true,
+    ms: Math.max(...results.map((r) => r.ms)),
+    message: `返回 ${list.length} 条`,
+    list
+  }
 }

@@ -69,6 +69,12 @@ export async function request(url: string, options: RequestOptions = {}): Promis
   } catch (err) {
     const e = err as Error
     if (e.name === 'AbortError') throw new Error(`请求超时（${timeoutMs / 1000}s）`)
+    // undici 只会抛一句没有信息量的 "fetch failed"，真正的原因在 cause 里
+    // （ECONNRESET / ENOTFOUND / CERT_HAS_EXPIRED…），不挖出来用户根本没法判断
+    const cause = (err as { cause?: { code?: string; message?: string } }).cause
+    if (e.message === 'fetch failed' && cause) {
+      throw new Error(`网络连接失败（${cause.code ?? cause.message ?? '未知原因'}）`)
+    }
     throw new Error(e.message || '网络请求失败')
   } finally {
     clearTimeout(timer)

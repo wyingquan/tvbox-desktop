@@ -2,8 +2,8 @@ import Artplayer from 'artplayer'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
-import { AiSummary } from '@/components/AiSummary'
 import { Poster } from '@/components/Poster'
+import { ExternalPlayerButton } from '@/components/ExternalPlayerButton'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import { createArt } from '@/utils/artplayer'
@@ -347,9 +347,21 @@ export function Player(): JSX.Element {
               下一集 <Icon name="chevron-right" size={13} />
             </button>
             <span className="grow" />
-            <button type="button" className="btn btn-sm" onClick={() => void openExternal()}>
-              <Icon name="external" size={13} /> 外部播放器
-            </button>
+            <ExternalPlayerButton
+              url={episode?.url ?? ''}
+              title={`${detail?.vod_name ?? ''} ${episode?.name ?? ''}`.trim()}
+              onDone={(message) => setHint(message)}
+              history={{
+                siteKey,
+                siteName: site?.name ?? siteKey,
+                vodId,
+                name: detail.vod_name,
+                pic: detail.vod_pic,
+                lineIndex,
+                epIndex,
+                epName: episode.name
+              }}
+            />
             <button
               type="button"
               className="btn btn-sm"
@@ -392,27 +404,6 @@ export function Player(): JSX.Element {
             </span>
           </button>
 
-          {/* key 带上集号：换集时直接重建组件，总结结果不会串到下一集 */}
-          <AiSummary
-            key={`${siteKey}/${vodId}/${lineIndex}/${epIndex}`}
-            hasKey={(settings?.ai?.apiKey ?? '').trim().length > 0}
-            getVideo={() => artRef.current?.video ?? null}
-            input={{
-              vodName: detail.vod_name,
-              typeName: detail.type_name,
-              year: detail.vod_year,
-              area: detail.vod_area,
-              actor: detail.vod_actor,
-              director: detail.vod_director,
-              score: detail.vod_score,
-              remarks: detail.vod_remarks,
-              content: detail.vod_content,
-              epName: episode.name,
-              epIndex,
-              epTotal: episodes.length,
-              lineName: line?.name
-            }}
-          />
         </div>
 
         <aside className="player-side">

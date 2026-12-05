@@ -341,6 +341,15 @@ export interface HistoryGroup {
   updatedAt: number
 }
 
+/** 黑名单：详情页点「不喜欢」加进来的片名，各列表都不再出现 */
+export interface BlockItem {
+  /** 归一化后的片名 */
+  key: string
+  name: string
+  pic?: string
+  at: number
+}
+
 export interface LibrarySnapshot {
   favorites: FavoriteItem[]
   history: HistoryGroup[]
@@ -389,6 +398,22 @@ export interface AiSummaryInput {
   epIndex: number
   epTotal: number
   lineName?: string
+}
+
+/** 详情页的「AI 剧情分析」：整部片子，不分集 */
+export interface AiStoryInput {
+  vodName: string
+  typeName?: string
+  year?: string
+  area?: string
+  actor?: string
+  director?: string
+  score?: string
+  remarks?: string
+  /** 站点给的整部剧简介 */
+  content?: string
+  /** 站点里能数出多少集，用来区分电影和剧 */
+  epTotal?: number
 }
 
 export interface AiSummaryResult {
@@ -505,6 +530,21 @@ export interface CategoryBucket {
   subs: CategorySub[]
 }
 
+/** 分类浏览：某个站点这一页已经取回，界面可以先把它铺出来 */
+export interface BrowseProgress {
+  bucket: string
+  /** 选中的子分类，空串表示「全部」 */
+  sub: string
+  /** 上映年份：空串=全部，四位年份，或 'older' */
+  year: string
+  page: number
+  /** 已经完成的站点数 */
+  done: number
+  /** 这一页一共要问多少个站点 */
+  total: number
+  result: SiteSearchResult
+}
+
 export interface CategoryPage {
   page: number
   /** 已知的最大页码（各站点里最深的那个） */
@@ -516,6 +556,49 @@ export interface CategoryPage {
 }
 
 /** 首页的一个内容位（一行横向滑动的内容） */
+/** 演员专题：一位演员 + 他的资料和参演作品 */
+export interface ActorWork {
+  title: string
+  pic?: string
+  year?: string
+  typeName?: string
+  remarks?: string
+  siteKey: string
+  siteName: string
+  vodId: string
+}
+
+export interface ActorProfile {
+  name: string
+  /** 国家 / 地区：中国大陆 / 中国香港 / 中国台湾 / 日本 / 韩国 / 美国 … */
+  country?: string
+  /** 出生日期，只知道年份时是 YYYY 或 YYYY-01-01 */
+  birth?: string
+  /** 周岁，按出生年份算 */
+  age?: number
+  bio?: string
+  /** 写真 / 剧照地址（来自图片搜索，仅展示用） */
+  photos?: string[]
+  works: ActorWork[]
+}
+
+export interface ActorAgeGroup {
+  key: string
+  label: string
+  actors: ActorProfile[]
+}
+
+export interface ActorTopic {
+  updatedAt: number
+  /** 参与统计的片子数 */
+  vodCount: number
+  total: number
+  /** 按国家 / 地区分的组 */
+  groups: ActorAgeGroup[]
+  /** 同一批人按年龄分的组，界面上可切换 */
+  ageGroups?: ActorAgeGroup[]
+}
+
 export interface HomeSection {
   /** 去重用的标识：`站点key::分类id`，没有分类时是 `站点key::latest` */
   key: string
@@ -527,4 +610,128 @@ export interface HomeSection {
   items: Vod[]
   /** 有值表示这一条没拉起来，界面上只让这一行自己提示，不影响其它行 */
   error?: string
+}
+
+/** 当前热播：来源平台 */
+export type HotPlatform =
+  | 'iqiyi'
+  | 'tencent'
+  | 'youku'
+  | 'mgtv'
+  | 'cctv'
+  | 'bilibili'
+  | 'sohu'
+
+/** 当前热播里的一个条目（片名 + 找源入口） */
+export interface HotItem {
+  id: string
+  title: string
+  platform: HotPlatform
+  kind: 'movie' | 'tv' | 'mix' | 'doc'
+  cover?: string
+  /** 平台自己给的一句话卖点 */
+  pitch?: string
+  /** 时长 / 集数 / 热度 */
+  meta?: string
+  /** 平台上的原页面 */
+  link?: string
+}
+
+/** 当前热播里的一个榜单区块（一个平台的一种内容） */
+export interface HotBoard {
+  key: string
+  platform: HotPlatform
+  label: string
+  kind: 'movie' | 'tv' | 'mix' | 'doc'
+  link: string
+  items: HotItem[]
+  error?: string
+}
+
+export interface HotData {
+  updatedAt: number
+  boards: HotBoard[]
+}
+
+/** 缓存先用、后台刷新完成后推给界面的分类页新内容 */
+export interface CategoryPageUpdate {
+  bucket: string
+  sub: string
+  year: string
+  page: number
+  results: SiteSearchResult[]
+  pageCount: number
+}
+
+/** 豆瓣：一个影片卡片。评分、导演这些豆瓣给什么就用什么 */
+export interface DoubanItem {
+  id: string
+  title: string
+  /** 豆瓣评分，没评分时为空 */
+  rate?: string
+  cover?: string
+  /** 导演 / 主演 */
+  meta?: string
+  /** 豆瓣条目页 */
+  url: string
+}
+
+/** 豆瓣：一页结果。豆瓣没有总数，只能靠“这一页是否满 20 条”判断还有没有下一页 */
+export interface DoubanPage {
+  updatedAt: number
+  type: 'movie' | 'tv'
+  tag: string
+  genre: string
+  year: string
+  page: number
+  items: DoubanItem[]
+  hasMore: boolean
+  /** 该类型下豆瓣自己的标签（热门 / 最新 / 豆瓣高分 / …） */
+  tags: string[]
+}
+
+/** VeryCD：一个条目卡片 */
+export interface VerycdItem {
+  id: string
+  title: string
+  cover?: string
+  score?: string
+  /** 主演 */
+  meta?: string
+  url: string
+}
+
+/** VeryCD：一个频道的一页 */
+export interface VerycdPage {
+  /** 只抓到部分页（站点限流时提前收手） */
+  partial?: boolean;
+  updatedAt: number
+  channel: string
+  page: number
+  pages: number
+  items: VerycdItem[]
+}
+
+/** B站导航：一个榜单条目 */
+export interface BiliItem {
+  id: string
+  title: string
+  cover?: string
+  /** 评分（番剧/影视）或分区名（稿件） */
+  badge?: string
+  /** 播放量 / 集数等一句话 */
+  meta?: string
+  url: string
+}
+
+/** B站导航：一个分区榜单 */
+export interface BiliPage {
+  updatedAt: number
+  zone: string
+  items: BiliItem[]
+  /** 片库视图：当前页、排序、总条数、是否还有下一页 */
+  page?: number
+  order?: number
+  total?: number
+  hasNext?: boolean
 }

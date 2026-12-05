@@ -1,4 +1,4 @@
-import type { AiFrame, AiSummaryInput, AiSummaryResult } from '@shared/types'
+import type { AiFrame, AiStoryInput, AiSummaryInput, AiSummaryResult } from '@shared/types'
 import { getSettings } from './settings'
 
 /**
@@ -55,6 +55,22 @@ const SYSTEM_VISUAL = [
   '2. 如果画面几乎全是片头、黑屏、静态图或者内容高度重复，就在第一段里直接说明「这一集抽到的画面信息量很少」，不要硬编。',
   '3. 不要写「好的」「以下是」这类客套话，不要重复用户给你的资料。',
   '4. 全文控制在 600 字以内，用简体中文。'
+].join('\n')
+
+const SYSTEM_STORY = [
+  '你是一个中文影视剧剧情顾问。用户会给你一部电影或剧集的资料（片名、类型、年份、地区、演职员、评分、站点简介）。',
+  '请写一份「整部片子」的剧情分析，不要假设用户已经看过任何一集。',
+  '',
+  '输出格式（纯文本，不要用 Markdown 标题符号，不要用「#」「**」）：',
+  '第一段：用 4 到 7 句话说清这部片子讲的是什么、主线冲突、人物关系，让没看过的人能明白。',
+  '另起一行写「看点」，下面用「- 」列 3 到 5 条：好在哪里、什么风格、适合什么口味。',
+  '另起一行写「适合」，用一句话说明适合什么观众、什么场景看。',
+  '',
+  '硬性要求：',
+  '1. 只依据资料和你确切知道的片子来写。资料不足以确定剧情时，就写你能确定的部分，并明确说明「资料有限，以下是基于片名与类型的一般判断」，绝对不要编造具体情节、台词、人物名。',
+  '2. 电影不要假装它是一部剧，不要提「第几集」。',
+  '3. 不要写「好的」「以下是」这类客套话，不要重复照抄用户给的原始简介。',
+  '4. 全文 350 字以内，用简体中文。'
 ].join('\n')
 
 function nonEmpty(label: string, value?: string): string {
@@ -239,6 +255,98 @@ async function callDeepSeek(cfg: Config, opts: CallOptions): Promise<AiSummaryRe
         }
       : undefined
   }
+}
+
+function buildStoryUser(input: AiStoryInput): string {
+  const meta = [
+    nonEmpty('片名', input.vodName),
+    nonEmpty('类型', input.typeName),
+    nonEmpty('年份', input.year),
+    nonEmpty('地区', input.area),
+    nonEmpty('导演', input.director),
+    nonEmpty('演员', input.actor),
+    nonEmpty('评分', input.score),
+    nonEmpty('备注', input.remarks),
+    input.epTotal && input.epTotal > 1 ? `共 ${input.epTotal} 集` : ''
+  ].filter(Boolean)
+  const intro = (input.content ?? '').trim()
+  return [
+    '【影片资料】',
+    meta.join('\n'),
+    intro ? `\n【站点简介】\n${intro.slice(0, 1500)}` : ''
+  ]
+    .filter((part) => part !== '')
+    .join('\n')
+}
+
+/** 详情页用：整部片子的剧情分析，纯文本资料，不打画面 */
+export async function summarizeStory(input: AiStoryInput): Promise<AiSummaryResult> {
+  const cfg = await loadConfig()
+  return callDeepSeek(cfg, {
+    system: SYSTEM_STORY,
+    user: buildStoryUser(input),
+    maxTokens: 900,
+    timeout: TIMEOUT
+  })
+}
+
+const SYSTEM_PEOPLE = [
+  '你是中文影视资料助手。用户给你一串演员姓名（每行一个），请为每一位写资料。',
+  '',
+  '只输出 JSON 数组，不要任何解释、不要 Markdown 代码块。每个元素：',
+  '{"name":"姓名原样","birth":"YYYY-MM-DD","country":"中国大陆","bio":"简介"}',
+  '',
+  '要求：',
+  '1. birth 是公历出生日期；只知道年份时就写 "YYYY-01-01"。完全不确定的人，birth 给空字符串，绝不要猜一个编出来。',
+  '2. bio 用 55 到 110 个字，说明这个人的身份、代表作和表演特点。',
+  '3. 只写你确信是同一位演员的资料；遇到同名或无法确定的，birth 和 bio 都给空字符串。',
+  '4. country 只填这一个词，取值必须是：中国大陆 / 中国香港 / 中国台湾 / 日本 / 韩国 / 美国 / 英国 / 法国 / 泰国 / 其他。台湾、香港的演员分别写「中国台湾」「中国香港」，不要写成「台湾」「香港」。',
+  '5. 全部用简体中文。'
+].join('\n')
+
+/**
+ * 给一批演员生成出生日期和简介，结果按姓名索引。
+ * 模型偶尔会包一层 ```json，这里顺手剥掉再解析。
+ */
+export async function describePeople(
+  names: string[]
+): Promise<Record<string, { birth?: string; country?: string; bio?: string }>> {
+  const list = names.map((n) => n.trim()).filter(Boolean)
+  if (!list.length) return {}
+  const cfg = await loadConfig()
+  const result = await callDeepSeek(cfg, {
+    system: SYSTEM_PEOPLE,
+    user: list.join('\n'),
+    maxTokens: Math.min(4000, 120 * list.length + 200),
+    timeout: 180_000
+  })
+
+  const text = result.text
+  const start = text.indexOf('[')
+  const end = text.lastIndexOf(']')
+  if (start < 0 || end <= start) throw new Error('AI 没有按格式返回演员资料')
+
+  let rows: Array<{ name?: string; birth?: string; country?: string; bio?: string }> = []
+  try {
+    rows = JSON.parse(text.slice(start, end + 1)) as typeof rows
+  } catch {
+    throw new Error('AI 返回的演员资料不是合法 JSON')
+  }
+
+  const out: Record<string, { birth?: string; country?: string; bio?: string }> = {}
+  for (const row of rows) {
+    const name = (row?.name ?? '').trim()
+    if (!name) continue
+    const birth = (row?.birth ?? '').trim()
+    const country = (row?.country ?? '').trim()
+    const bio = (row?.bio ?? '').trim()
+    out[name] = {
+      birth: /^\d{4}(-\d{2}-\d{2})?$/.test(birth) ? birth : undefined,
+      country: country || undefined,
+      bio: bio || undefined
+    }
+  }
+  return out
 }
 
 /** 只看站点资料，让模型依据自己的剧集知识写。看不清片的时候用这条。 */

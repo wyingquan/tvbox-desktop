@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { app } from 'electron'
 import type { ConfigSource, ParsedConfig } from '@shared/types'
 import { parseConfig, loadConfigSource } from './config'
 import { getSettings } from './settings'
@@ -19,10 +22,34 @@ async function saveSources(list: ConfigSource[]): Promise<void> {
   writeStore(NAME, list)
 }
 
+/**
+ * 数据目录搬家后（换机器、改目录名、把 .app 挪到别处），
+ * sources.json 里记的本地配置绝对路径会失效。
+ * 这里按文件名去 <userData>/presets 里重新找一遍，找得到就改写路径，
+ * 用户不至于看到一堆「异常 / 同步失败 ENOENT」。
+ */
+async function relinkLocalFiles(): Promise<void> {
+  const list = await listSources()
+  let changed = false
+  const presetsDir = join(app.getPath('userData'), 'presets')
+  for (const source of list) {
+    if (source.kind !== 'file') continue
+    if (existsSync(source.url)) continue
+    const candidate = join(presetsDir, basename(source.url))
+    if (!existsSync(candidate) || candidate === source.url) continue
+    console.log(`[sources] 本地配置重新定位：${source.url} → ${candidate}`)
+    source.url = candidate
+    delete source.error
+    changed = true
+  }
+  if (changed) await saveSources(list)
+}
+
 /** 启动时用上次成功的原始配置回填缓存，做到「首屏不等网络」 */
 export async function hydrate(): Promise<void> {
   if (hydrated) return
   hydrated = true
+  await relinkLocalFiles()
   const list = await listSources()
   for (const source of list) {
     if (!source.enabled || !source.raw) continue

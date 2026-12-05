@@ -8,6 +8,7 @@ import { cmsItemToVod } from './search'
 import { extract, selectAll } from './htmlRules'
 import { getSettings } from './settings'
 import { getSite, resolveHeader } from './sites'
+import { plainText } from '@shared/text'
 
 /**
  * 把苹果CMS 的 vod_play_from / vod_play_url 拆成线路与剧集。
@@ -56,7 +57,7 @@ async function detailCms(site: Site, vodId: string): Promise<VodDetail> {
   const s = (v: unknown): string => (v === undefined || v === null ? '' : String(v))
   return {
     ...base,
-    vod_content: s(raw.vod_content ?? raw.vod_blurb ?? '').replace(/<[^>]+>/g, '').trim(),
+    vod_content: plainText(s(raw.vod_content ?? raw.vod_blurb ?? '')),
     lines: parseLines(s(raw.vod_play_from), s(raw.vod_play_url), s(raw.vod_play_note))
   }
 }
@@ -151,4 +152,39 @@ export async function getVodDetail(siteKey: string, vodId: string): Promise<VodD
   if (site.type === 3 || site.type === 4) return detailCms(site, vodId)
   if (site.type === 1) return detailHtml(site, vodId)
   throw new Error(site.unsupported ?? '该类型暂不支持获取详情')
+}
+
+/* ------------------------------------------------------------------ *
+ * 片源测速：同一部片在多个采集站上都有，各家快慢能差好几倍。
+ * 拿详情接口的往返时间当指标（换源时真正要等的就是这一次请求），
+ * 结果在进程内缓存，同一部片反复进出详情页不用重复测。
+ * ------------------------------------------------------------------ */
+
+const speedCache = new Map<string, number>()
+
+export async function measureSourceSpeeds(
+  items: Array<{ siteKey: string; vodId: string }>
+): Promise<Record<string, number>> {
+  const out: Record<string, number> = {}
+  await Promise.all(
+    items.map(async (item) => {
+      const key = `${item.siteKey}|${item.vodId}`
+      const hit = speedCache.get(key)
+      if (hit !== undefined) {
+        out[item.siteKey] = hit
+        return
+      }
+      const start = Date.now()
+      try {
+        await getVodDetail(item.siteKey, item.vodId)
+        const ms = Date.now() - start
+        speedCache.set(key, ms)
+        out[item.siteKey] = ms
+      } catch {
+        speedCache.set(key, -1)
+        out[item.siteKey] = -1
+      }
+    })
+  )
+  return out
 }

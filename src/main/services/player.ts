@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import type { PlayerInfo } from '@shared/types'
 import { getSettings } from './settings'
 
@@ -28,10 +29,31 @@ function programFiles(): string[] {
 
 /** PATH 里能直接找到的（绿色版 mpv / VLC 常常是这么装的） */
 function pathDirs(): string[] {
-  return (process.env['PATH'] ?? '').split(';').filter(Boolean)
+  return (process.env['PATH'] ?? '').split(delimiter).filter(Boolean)
+}
+
+/** macOS 的应用安装目录，第三方播放器基本都在这两处 */
+function macAppRoots(): string[] {
+  return ['/Applications', join(homedir(), 'Applications')]
+}
+
+/** macOS 上从 .app 里找到真正接受 URL 参数的可执行文件 */
+function macCandidates(): Candidate[] {
+  const roots = macAppRoots()
+  const inside = (app: string, rel: string[]): string[] =>
+    roots.map((root) => join(root, `${app}.app`, 'Contents', 'MacOS', ...rel))
+
+  return [
+    { name: 'IINA', paths: inside('IINA', ['iina-cli']) },
+    { name: 'VLC', paths: inside('VLC', ['VLC']) },
+    { name: 'mpv', paths: inside('mpv', ['mpv']) },
+    { name: 'Infuse', paths: inside('Infuse', ['Infuse']) },
+    { name: 'Elmedia Player', paths: inside('Elmedia Player', ['Elmedia Player']) }
+  ]
 }
 
 function candidates(): Candidate[] {
+  if (process.platform === 'darwin') return macCandidates()
   const roots = programFiles()
   const under = (...parts: string[]): string[] =>
     roots.map((root) => join(root, ...parts))
@@ -99,6 +121,9 @@ export const DEFAULT_PREFER = [
   'KMPlayer',
   'SMPlayer'
 ]
+
+/** macOS 的偏好顺序：本机常见的几个播放器 */
+export const DEFAULT_PREFER_MAC = ['IINA', 'mpv', 'VLC', 'Infuse', 'Elmedia Player']
 
 /* ------------------------------------------------------------------ *
  * 系统文件关联：绿色版 / 装在奇怪目录里的播放器扫不到，但用户多半把它
@@ -181,7 +206,9 @@ export async function detectPlayers(): Promise<PlayerInfo[]> {
   const settings = await getSettings()
   const prefer = settings.externalPlayer.prefer?.length
     ? settings.externalPlayer.prefer
-    : DEFAULT_PREFER
+    : process.platform === 'darwin'
+      ? DEFAULT_PREFER_MAC
+      : DEFAULT_PREFER
   const found: PlayerInfo[] = []
   const seen = new Set<string>()
 
@@ -201,12 +228,15 @@ export async function detectPlayers(): Promise<PlayerInfo[]> {
   found.sort((a, b) => rank(a) - rank(b))
 
   // 认识的播放器排前面，系统关联里翻出来的排后面
-  try {
-    const extra = (await fromRegistry()).filter((info) => !seen.has(info.path))
-    for (const info of extra) seen.add(info.path)
-    found.push(...extra)
-  } catch {
-    /* 注册表查不动就算了，扫描的结果照样能用 */
+  // （注册表只在 Windows 上有，macOS 走 .app 扫描就够）
+  if (process.platform === 'win32') {
+    try {
+      const extra = (await fromRegistry()).filter((info) => !seen.has(info.path))
+      for (const info of extra) seen.add(info.path)
+      found.push(...extra)
+    } catch {
+      /* 注册表查不动就算了，扫描的结果照样能用 */
+    }
   }
 
   // 设置里手填的那条：扫不到也照样列出来，不然界面上会出现
@@ -236,12 +266,19 @@ export interface OpenPlayerResult {
 }
 
 /** 调用外部播放器打开一个地址 */
-export async function openInPlayer(rawUrl: string, title = ''): Promise<OpenPlayerResult> {
+export async function openInPlayer(
+  rawUrl: string,
+  title = '',
+  preferred?: string
+): Promise<OpenPlayerResult> {
   const url = (rawUrl ?? '').trim()
   if (!/^(https?|rtmp|rtsp|file):/i.test(url)) {
     throw new Error('播放地址不是受支持的协议')
   }
-  const command = await resolvePlayer()
+  // 界面上点了具体某个播放器就用它；没指定才按设置里的偏好挑一个
+  const picked = preferred?.trim()
+  if (picked && !existsSync(picked)) throw new Error(`这个播放器已经找不到了：${picked}`)
+  const command = picked || (await resolvePlayer())
   if (!command) {
     throw new Error('没有找到可用的外部播放器，请在「设置」里手动指定播放器路径')
   }
@@ -254,7 +291,15 @@ export async function openInPlayer(rawUrl: string, title = ''): Promise<OpenPlay
     arg.replace(/\{url\}/gi, url).replace(/\{title\}/gi, title || '')
   )
 
-  const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+  // iina-cli 在没有 --no-stdin 时会把 stdin 当成输入源，而我们 spawn 时
+  // stdio 是 ignore（stdin 指向 /dev/null），IINA 就会弹「无法打开文件或流媒体」。
+  // 所以只要没显式给过，就补上这个开关。
+  const finalArgs =
+    /iina-cli($|\.exe)/i.test(command) && !args.includes('--no-stdin')
+      ? ['--no-stdin', ...args]
+      : args
+
+  const child = spawn(command, finalArgs, { detached: true, stdio: 'ignore' })
   child.unref()
-  return { player: command, args }
+  return { player: command, args: finalArgs }
 }

@@ -19,6 +19,14 @@ export function Sidebar(): JSX.Element {
 
   const nav: NavDef[] = [
     { to: '/', label: '首页', icon: 'home' },
+    { to: '/hot', label: '当前热播', icon: 'sparkle' },
+    { to: '/exclusive', label: '独播资源', icon: 'play' },
+    { to: '/doc', label: '纪录片', icon: 'layers' },
+    { to: '/douban', label: '豆瓣电影', icon: 'star' },
+    { to: '/verycd', label: 'VeryCD', icon: 'download' },
+    { to: '/bili', label: 'B站导航', icon: 'play' },
+    { to: '/overseas', label: '美日韩剧', icon: 'grid' },
+    { to: '/actors', label: '演员专题', icon: 'star' },
     { to: '/search', label: '分类浏览', icon: 'grid' },
     { to: '/live', label: '电视直播', icon: 'live' },
     { to: '/library', label: '收藏与历史', icon: 'star' },

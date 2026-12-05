@@ -29,6 +29,7 @@ export const libraryKey = (siteKey: string, vodId: string): string => `${siteKey
 
 /** 上一次已经提示过的直播源失败签名，用来避免每次进直播页都重复弹同一条警告 */
 let lastLiveWarn = ''
+let liveSubscribed = false
 
 export type FavoriteInput = Omit<FavoriteItem, 'addedAt'>
 export type HistoryInput = Omit<HistoryItem, 'updatedAt'>
@@ -87,25 +88,53 @@ const emptySearch = (): SearchSession => ({
 /** 分类浏览的一次会话（大类 + 子分类 + 已经翻到第几页 + 累积的结果） */
 export interface BrowseSession {
   bucket: string
+  /** 这一轮浏览的开始时间，用来区分「同一个分类又点了一次」 */
+  runAt: number
   /** 选中的子分类名，空串表示「全部」 */
   sub: string
+  /** 上映年份过滤：空串=全部，四位年份，或 'older'（2020 及以前） */
+  year: string
+  /** 当前显示的第几页（界面页，按「屏幕能放多少张」切） */
   page: number
+  /** 总页数（界面页，按每屏张数换算出来的） */
   pageCount: number
+  /** 一屏能放多少张卡片（由列表区域宽高算出来，界面会随时更新） */
+  perScreen: number
+  /** 当前手上拿着源的哪一页（界面页只从这一页里切） */
+  loaded: number
+  /** 源那边一共多少页 */
+  backendPages: number
+  /** 源的一页能切出几个界面页 */
+  screens: number
+  /** 源一页大约多少条（换屏幕尺寸时重算 screens 用） */
+  perBackend: number
   /** 正在加载第一页 */
   running: boolean
   /** 正在追加下一页 */
   loadingMore: boolean
+  /** 这一页已经返回的站点数 / 一共要问的站点数（边取边显示用） */
+  done: number
+  total: number
   results: SiteSearchResult[]
   error?: string
 }
 
 const emptyBrowse = (): BrowseSession => ({
   bucket: '',
+  runAt: 0,
   sub: '',
+  year: '',
   page: 0,
   pageCount: 0,
+  perScreen: 24,
+  loaded: 0,
+  backendPages: 1,
+  screens: 1,
+  perBackend: 60,
   running: false,
   loadingMore: false,
+  done: 0,
+  total: 0,
   results: []
 })
 
@@ -137,16 +166,22 @@ let browseRunId = 0
  */
 let browsePrefetch: { key: string; promise: Promise<CategoryPage> } | null = null
 
-function prefetchKey(bucket: string, sub: string, page: number): string {
-  return `${bucket}::${sub}::${page}`
+function prefetchKey(bucket: string, sub: string, page: number, year = ''): string {
+  return `${bucket}::${sub}::${year}::${page}`
 }
 
 /** 悄悄拉下一页。已经到底、或者同一页已经在飞，就什么都不做 */
-function startBrowsePrefetch(bucket: string, sub: string, page: number, pageCount: number): void {
+function startBrowsePrefetch(
+  bucket: string,
+  sub: string,
+  page: number,
+  pageCount: number,
+  year = ''
+): void {
   if (!bucket || page < 1 || page > pageCount) return
-  const key = prefetchKey(bucket, sub, page)
+  const key = prefetchKey(bucket, sub, page, year)
   if (browsePrefetch?.key === key) return
-  const promise = window.api.category.browse(bucket, sub, page)
+  const promise = window.api.category.browse(bucket, sub, page, year)
   // 预取失败不弹提示：用户还没滚到那儿，真翻页时会再走一次正常流程并如实报错
   promise.catch(() => undefined)
   browsePrefetch = { key, promise }
@@ -156,12 +191,18 @@ function startBrowsePrefetch(bucket: string, sub: string, page: number, pageCoun
 function takeBrowsePrefetch(
   bucket: string,
   sub: string,
-  page: number
+  page: number,
+  year = ''
 ): Promise<CategoryPage> | null {
-  if (browsePrefetch?.key !== prefetchKey(bucket, sub, page)) return null
+  if (browsePrefetch?.key !== prefetchKey(bucket, sub, page, year)) return null
   const promise = browsePrefetch.promise
   browsePrefetch = null
   return promise
+}
+
+/** 这一组结果里一共多少张卡 */
+function countItems(results: SiteSearchResult[]): number {
+  return results.reduce((n, r) => n + r.list.length, 0)
 }
 
 export function detailKey(siteKey: string, vodId: string): string {
@@ -402,8 +443,13 @@ interface AppState {
   clearSearch: () => void
   loadDetail: (siteKey: string, vodId: string) => Promise<VodDetail>
   loadCategories: () => Promise<void>
-  browseCategory: (bucket: string, sub?: string) => Promise<void>
-  browseMore: () => Promise<void>
+  browseCategory: (bucket: string, sub?: string, year?: string) => Promise<void>
+  /** 跳到第几页（界面页）。源页不够就自动往后拉 */
+  goToPage: (page: number) => Promise<void>
+  /** 列表区域量出来的「一屏几张」，变了就重算总页数 */
+  setPerScreen: (n: number) => void
+  /** 鼠标划过页码就先在后台把那一页拉好 */
+  prefetchPage: (page: number) => void
   clearBrowse: () => void
   loadLive: (force?: boolean) => Promise<void>
   loadLibrary: () => Promise<void>
@@ -469,6 +515,11 @@ export const useApp = create<AppState>((set, get) => ({
       ready: true
     })
     applyTheme(settings)
+    // 直播频道表后台刷完会推一版新的，进直播页之前就到位了
+    if (!liveSubscribed) {
+      liveSubscribed = true
+      window.api.live.onUpdate((live) => set({ live }))
+    }
   },
 
   async refreshSources() {
@@ -541,6 +592,11 @@ export const useApp = create<AppState>((set, get) => ({
     const settings = await window.api.settings.set(patch)
     set({ settings })
     applyTheme(settings)
+    // 直播频道表后台刷完会推一版新的，进直播页之前就到位了
+    if (!liveSubscribed) {
+      liveSubscribed = true
+      window.api.live.onUpdate((live) => set({ live }))
+    }
   },
 
   async setSiteEnabled(key, enabled) {
@@ -633,87 +689,174 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
-  async browseCategory(bucket, sub = '') {
+  async browseCategory(bucket, sub = '', year = '') {
     const runId = ++browseRunId
     // 换分类就把手上那份预取作废
     browsePrefetch = null
-    set({ browse: { ...emptyBrowse(), bucket, sub, running: true } })
+    set({
+      browse: { ...emptyBrowse(), bucket, sub, year, runAt: Date.now(), running: true, page: 1 }
+    })
+
+    // 边取边显示：每回来一个站点就先把它这一页铺上去，
+    // 而不是等所有站点（最慢那个经常 5~8 秒）都到齐才一次性刷新。
+    const off = window.api.category.onProgress((p) => {
+      if (runId !== browseRunId) return
+      set((s) => {
+        if (
+          s.browse.bucket !== p.bucket ||
+          s.browse.sub !== p.sub ||
+          (s.browse.year || '') !== (p.year || '') ||
+          p.page !== 1
+        )
+          return {}
+        const others = s.browse.results.filter((r) => r.siteKey !== p.result.siteKey)
+        return {
+          browse: {
+            ...s.browse,
+            done: p.done,
+            total: p.total,
+            results: [...others, p.result]
+          }
+        }
+      })
+    })
+
+    // 盘上有缓存时 invoke 会立刻返回，界面先铺旧的；后台回源刷新完再推一次，
+    // 这里把它换成新的，用户不用再点一遍。
+    const offUpdate = window.api.category.onUpdate((u) => {
+      if (runId !== browseRunId) return
+      set((s) => {
+        if (
+          s.browse.bucket !== u.bucket ||
+          s.browse.sub !== u.sub ||
+          (s.browse.year || '') !== (u.year || '') ||
+          u.page !== 1 ||
+          s.browse.page !== 1
+        )
+          return {}
+        return {
+          browse: {
+            ...s.browse,
+            results: u.results,
+            done: u.results.length,
+            total: u.results.length,
+            pageCount: Math.max(s.browse.pageCount, u.pageCount)
+          }
+        }
+      })
+    })
+
     try {
-      const page = await window.api.category.browse(bucket, sub, 1)
+      const page = await window.api.category.browse(bucket, sub, 1, year)
       if (runId !== browseRunId) return
       set((s) => ({
         browse: {
           ...s.browse,
           running: false,
           sub,
-          page: page.page,
-          pageCount: page.pageCount,
+          // 一页就是源的一页：跳页最多一次请求，也不会出现「页码对不上、翻到空白」
+          page: 1,
+          loaded: 1,
+          backendPages: Math.max(1, page.pageCount),
+          pageCount: Math.max(1, page.pageCount),
+          done: page.results.length,
+          total: page.results.length,
           results: page.results
         }
       }))
-      // 首屏已经上屏了，趁用户看第一页的时候把下一页拉好
-      startBrowsePrefetch(bucket, sub, page.page + 1, page.pageCount)
+      // 首屏已经上屏了，趁用户看第一页的时候把源的第二页拉好
+      startBrowsePrefetch(bucket, sub, 2, page.pageCount, year)
     } catch (err) {
       if (runId !== browseRunId) return
       set((s) => ({ browse: { ...s.browse, running: false, error: (err as Error).message } }))
       get().notify(`加载「${bucket}」失败：${(err as Error).message}`, 'danger')
+    } finally {
+      off()
+      offUpdate()
     }
   },
 
-  async browseMore() {
+  setPerScreen(n: number) {
+    // 分页已经改成「一页 = 源的一页」，屏幕尺寸只影响外观，不再影响页码
+    const perScreen = Math.max(1, Math.min(200, Math.round(n)))
+    if (get().browse.perScreen === perScreen) return
+    set((s) => ({ browse: { ...s.browse, perScreen } }))
+  },
+
+  async goToPage(target: number) {
     const current = get().browse
     if (!current.bucket || current.running || current.loadingMore) return
-    if (current.page >= current.pageCount) return
+    const page = Math.max(1, Math.min(Math.round(target), current.pageCount || 1))
+    if (page === current.page) return
     const runId = browseRunId
-    const next = current.page + 1
-    // 进入新一页前先清掉上一次的失败标记，否则界面上的「重试」会一直是错误态
-    set((s) => ({ browse: { ...s.browse, loadingMore: true, error: undefined } }))
-    try {
-      // 首屏之后我们已经在后台把这一页拉好了，直接取现成的；没取到才自己发请求
-      const page =
-        takeBrowsePrefetch(current.bucket, current.sub, next) ??
-        window.api.category.browse(current.bucket, current.sub, next)
-      const resolved = await page
+    set((s) => ({ browse: { ...s.browse, page, loadingMore: true, error: undefined } }))
+    // 这一页的站点陆续回来：谁先回来先铺上，别让用户对着空白等最慢那个
+    const off = window.api.category.onProgress((p) => {
       if (runId !== browseRunId) return
+      if (p.bucket !== current.bucket || p.sub !== current.sub) return
+      if ((p.year || '') !== (current.year || '') || p.page !== page) return
       set((s) => {
-        // 同一个站点在新的页码上返回整批重复内容时（有些站点翻页是假的），
-        // 用 siteKey + vod_id 去重，免得界面上出现两遍同样的卡片。
-        // 注意是「把新一页接到旧列表后面」，不是用新一页整个替换掉——
-        // 替换的话页面上永远只有最后一页那几条。
-        const seen = new Set(
-          s.browse.results.flatMap((r) => r.list.map((v) => `${r.siteKey}::${v.vod_id}`))
+        const others = s.browse.results.filter((r) => r.siteKey !== p.result.siteKey)
+        return { browse: { ...s.browse, results: [...others, p.result] } }
+      })
+    })
+    try {
+      if (page !== current.loaded) {
+        const resolved = await (
+          takeBrowsePrefetch(current.bucket, current.sub, page, current.year) ??
+          window.api.category.browse(current.bucket, current.sub, page, current.year)
         )
-        const byKey = new Map(s.browse.results.map((r) => [r.siteKey, r]))
-        for (const r of resolved.results) {
-          const fresh = r.list.filter((v) => !seen.has(`${r.siteKey}::${v.vod_id}`))
-          const prev = byKey.get(r.siteKey)
-          byKey.set(r.siteKey, { ...r, list: prev ? [...prev.list, ...fresh] : fresh })
+        if (runId !== browseRunId) return
+        const got = countItems(resolved.results)
+        if (!got && page > 1) {
+          // 源报的页数比实际多：翻到空页就退回上一页，并把总页数收紧到这里
+          const last = page - 1
+          set((s) => ({
+            browse: {
+              ...s.browse,
+              results: [],
+              loaded: last,
+              backendPages: last,
+              pageCount: last,
+              page: last,
+              error: undefined
+            }
+          }))
+          get().notify('这一页已经没有内容了，已回到最后一页', 'info')
+          return
         }
-        return {
+        set((s) => ({
           browse: {
             ...s.browse,
-            loadingMore: false,
-            page: resolved.page,
+            results: resolved.results,
+            loaded: page,
+            backendPages: Math.max(page, resolved.pageCount),
             pageCount: Math.max(s.browse.pageCount, resolved.pageCount),
-            results: [...byKey.values()]
+            error: undefined
           }
-        }
-      })
-      // 接着把下下页也拉好，这样一路往下滚都是一次到位
-      startBrowsePrefetch(
-        current.bucket,
-        current.sub,
-        resolved.page + 1,
-        Math.max(current.pageCount, resolved.pageCount)
-      )
+        }))
+      }
+      const after = get().browse
+      if (after.loaded < after.pageCount) {
+        startBrowsePrefetch(after.bucket, after.sub, after.loaded + 1, after.pageCount, after.year)
+      }
     } catch (err) {
       if (runId !== browseRunId) return
       const message = (err as Error).message
-      // 页码不前进，所以自动加载必须靠 error 停下来：否则哨兵一直在视口里就会
-      // 无限重试同一页，把站点打爆、界面也一直转圈。
-      set((s) => ({ browse: { ...s.browse, loadingMore: false, error: message } }))
-      get().notify(`加载下一页失败：${message}`, 'danger')
+      set((s) => ({ browse: { ...s.browse, error: message } }))
+      get().notify(`加载第 ${page} 页失败：${message}`, 'danger')
+    } finally {
+      off()
+      if (runId === browseRunId) set((s) => ({ browse: { ...s.browse, loadingMore: false } }))
     }
+  },
+
+  prefetchPage(page: number) {
+    const b = get().browse
+    if (!b.bucket || b.running) return
+    const target = Math.max(1, Math.min(Math.round(page), b.pageCount || 1))
+    if (target === b.loaded) return
+    startBrowsePrefetch(b.bucket, b.sub, target, b.pageCount, b.year)
   },
 
   clearBrowse() {

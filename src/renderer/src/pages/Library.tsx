@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import type { FavoriteItem, HistoryGroup, HistoryItem } from '@shared/types'
+import type { BlockItem, FavoriteItem, HistoryGroup, HistoryItem } from '@shared/types'
 import { EmptyState } from '@/components/EmptyState'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { libraryKey, useApp } from '@/store/useApp'
 import { formatClock, relativeTime, watchPercent } from '@/utils/format'
 
-type Tab = 'favorites' | 'history'
+type Tab = 'favorites' | 'history' | 'blocked'
 
 export function Library(): JSX.Element {
   const favorites = useApp((s) => s.favorites)
@@ -18,6 +18,7 @@ export function Library(): JSX.Element {
   const removeFavorite = useApp((s) => s.removeFavorite)
   const removeHistory = useApp((s) => s.removeHistory)
   const [tab, setTab] = useState<Tab>('favorites')
+  const [blocked, setBlocked] = useState<BlockItem[]>([])
   // 同一部剧在多个源上看过时，记住用户在每一组里手动选了哪个源
   const [pick, setPick] = useState<Record<string, string>>({})
 
@@ -35,12 +36,61 @@ export function Library(): JSX.Element {
     void loadLibrary()
   }, [loadLibrary])
 
+  const reloadBlocked = (): void => {
+    void window.api.blocklist.list().then(setBlocked)
+  }
+
+  useEffect(() => {
+    reloadBlocked()
+  }, [tab])
+
   // 没有收藏但有历史时，默认落到历史那一栏，否则用户会看到一个空页面
   useEffect(() => {
     if (!favorites.length && history.length) setTab('history')
   }, [favorites.length, history.length])
 
   const body = useMemo(() => {
+    if (tab === 'blocked') {
+      if (!blocked.length) {
+        return (
+          <EmptyState
+            icon={<Icon name="close" size={26} />}
+            title="黑名单是空的"
+            desc="在剧集详情页点「不喜欢 · 拉黑」，这部片就不会再出现在任何列表里。"
+          />
+        )
+      }
+      return (
+        <div className="poster-grid">
+          {blocked.map((item: BlockItem) => (
+            <div className="vod-card" key={item.key}>
+              <Poster src={item.pic} name={item.name} />
+              <div className="vod-card-body">
+                <div className="vod-card-title" title={item.name}>
+                  {item.name}
+                </div>
+                <div className="vod-card-meta">
+                  <span className="text-3 fs-12">{relativeTime(item.at)}加入</span>
+                </div>
+                <div className="vod-card-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    title="从黑名单移除"
+                    onClick={() => {
+                      void window.api.blocklist.remove(item.key).then((next) => setBlocked(next))
+                    }}
+                  >
+                    <Icon name="trash" size={13} /> 移除
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )
+    }
+
     if (tab === 'favorites') {
       if (!favorites.length) {
         return (
@@ -179,7 +229,7 @@ export function Library(): JSX.Element {
         })}
       </div>
     )
-  }, [tab, favorites, history, removeFavorite, removeHistory, pick, shownOf])
+  }, [tab, favorites, history, blocked, removeFavorite, removeHistory, pick, shownOf])
 
   return (
     <div className="page">
@@ -187,7 +237,7 @@ export function Library(): JSX.Element {
         <div>
           <div className="page-title">收藏与历史</div>
           <div className="page-sub">
-            收藏 {favorites.length} 部 · 观看记录 {history.length} 条
+            收藏 {favorites.length} 部 · 观看记录 {history.length} 条 · 黑名单 {blocked.length} 部
           </div>
         </div>
         <div className="page-actions">
@@ -208,6 +258,14 @@ export function Library(): JSX.Element {
               观看历史
               <span className="chip-count">{history.length}</span>
             </button>
+            <button
+              type="button"
+              className={`chip${tab === 'blocked' ? ' active' : ''}`}
+              onClick={() => setTab('blocked')}
+            >
+              黑名单
+              <span className="chip-count">{blocked.length}</span>
+            </button>
           </div>
           {tab === 'favorites' && favorites.length ? (
             <button
@@ -219,6 +277,20 @@ export function Library(): JSX.Element {
             >
               <Icon name="trash" size={13} />
               清空收藏
+            </button>
+          ) : null}
+          {tab === 'blocked' && blocked.length ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                if (window.confirm('清空整个黑名单？清空后这些片会重新出现在列表里。')) {
+                  void window.api.blocklist.clear().then(() => setBlocked([]))
+                }
+              }}
+            >
+              <Icon name="trash" size={13} />
+              清空黑名单
             </button>
           ) : null}
           {tab === 'history' && history.length ? (

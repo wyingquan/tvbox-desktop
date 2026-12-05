@@ -4,6 +4,7 @@ import { isHttpUrl } from '@shared/liveUrl'
 import { getSettings } from './settings'
 import { fetchText } from './http'
 import { getParsed, listSources } from './sources'
+import { readStore, writeStore } from './store'
 
 /**
  * 电视直播源的解析。
@@ -134,7 +135,18 @@ export function parseLiveContent(text: string): RawChannel[] {
 }
 
 async function readSource(source: { url: string }, timeout: number): Promise<string> {
-  if (isHttpUrl(source.url)) return fetchText(source.url, { timeout })
+  if (isHttpUrl(source.url)) {
+    // 直播源动辄几百 KB 的纯文本，实测 live.zbds.top 单次要 5–8 秒，
+    // 用全局 20 秒的设置经常卡在边界上失败（报一句无从判断的 fetch failed）。
+    // 这里单独放宽，并且失败重试一次 —— 频道列表整份拉不到，代价太大。
+    const budget = Math.max(timeout, 30)
+    try {
+      return await fetchText(source.url, { timeout: budget })
+    } catch (err) {
+      if (/超时|timed? ?out/i.test((err as Error).message)) throw err
+      return await fetchText(source.url, { timeout: budget })
+    }
+  }
   // 本地文件：支持 file:/// 与 Windows 盘符路径
   const path = source.url.replace(/^file:\/\/\/?/i, '')
   return readFile(decodeURIComponent(path), 'utf8')
@@ -214,8 +226,26 @@ const TTL = 10 * 60 * 1000
 /** 换一次配置源就 +1，用来认出「还在飞的那次加载」属于上一套源 */
 let generation = 0
 
+/** 落盘的频道表：重启后第一眼就是上次的分组，不用等所有订阅源拉完 */
+let diskReady = false
+let liveInflight: Promise<LiveResult> | null = null
+
+async function hydrateDisk(): Promise<void> {
+  if (diskReady) return
+  diskReady = true
+  const saved = await readStore<{ at: number; result: LiveResult } | null>('live-cache', null)
+  if (saved?.result?.groups?.length && !cache) cache = saved
+}
+
+/** 后台刷完通知界面，页面自己替换，不用用户点刷新 */
+let onUpdate: ((result: LiveResult) => void) | null = null
+export function setLiveUpdateListener(cb: (result: LiveResult) => void): void {
+  onUpdate = cb
+}
+
 export function clearLiveCache(): void {
   cache = null
+  writeStore('live-cache', null)
   // 光清 cache 不够：很可能正好有一次 loadLive 还在飞，它跑完会把**上一个源**
   // 的结果写回 cache。表现成「同步完新订阅再进电视直播，看到的还是旧分组」，
   // 而且只在换源和首次加载撞上时才复现（自检第一次跑必挂就是这么来的）。
@@ -223,8 +253,25 @@ export function clearLiveCache(): void {
 }
 
 export async function loadLive(force = false): Promise<LiveResult> {
-  if (!force && cache && Date.now() - cache.at < TTL) return cache.result
+  await hydrateDisk()
 
+  // 有盘缓存就先用着：过期也不拦着用户，后台回源，回来再推一版
+  if (!force && cache) {
+    if (Date.now() - cache.at >= TTL) {
+      void loadLive(true).catch(() => undefined)
+    }
+    return cache.result
+  }
+  if (liveInflight) return liveInflight
+
+  liveInflight = fetchAll().finally(() => {
+    liveInflight = null
+  })
+  return liveInflight
+}
+
+/** 真正回源拉一遍所有订阅源 */
+async function fetchAll(): Promise<LiveResult> {
   const gen = generation
 
   const list = await listSources()
@@ -264,6 +311,10 @@ export async function loadLive(force = false): Promise<LiveResult> {
   const result: LiveResult = { groups, total: all.length, sources: stats }
   // 期间换过配置源就说明这份结果已经过期了，别写回缓存 —— 照旧把本次结果
   // 返回给调用方（它要的就是当下这一次），但不让它污染下一次。
-  if (gen === generation) cache = { at: Date.now(), result }
+  if (gen === generation) {
+    cache = { at: Date.now(), result }
+    writeStore('live-cache', { at: cache.at, result })
+    onUpdate?.(result)
+  }
   return result
 }

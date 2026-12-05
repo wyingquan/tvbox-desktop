@@ -3,6 +3,7 @@ import { isHttpUrl, isRoomUrl, roomPlatform } from '@shared/liveUrl'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
+import { ExternalPlayerButton } from '@/components/ExternalPlayerButton'
 import { Icon } from '@/components/icons'
 import { useApp } from '@/store/useApp'
 import { createArt } from '@/utils/artplayer'
@@ -152,6 +153,10 @@ export function Live(): JSX.Element {
   const [resolving, setResolving] = useState(false)
   const [resolveError, setResolveError] = useState('')
   const [retrySeq, setRetrySeq] = useState(0)
+  /** 内置播放器确实放不了时的原因（编码不支持 / 起不来），用来盖一层说明并提供外部播放器入口 */
+  const [stageError, setStageError] = useState('')
+  /** 手动重试：递增后重建播放器实例 */
+  const [playerSeq, setPlayerSeq] = useState(0)
 
   // 房间号频道（huya:// / douyin://）没有现成地址，点开时才去平台换。
   // 换出来的地址带防盗链参数，只能当场用，所以不做任何缓存。
@@ -202,6 +207,7 @@ export function Live(): JSX.Element {
     const el = stageRef.current
     if (!el || !url) return
     el.innerHTML = ''
+    setStageError('')
     const art = createArt(el, {
       url,
       referer: resolved?.referer || undefined,
@@ -209,23 +215,49 @@ export function Live(): JSX.Element {
       live: true
     })
     artRef.current = art
-    art.on('video:error', () => {
+
+    /**
+     * 一条线路放不了时的统一处理。
+     *
+     * 原来只监听 video:error，但很多直播源**根本不触发 error**：
+     * · 音轨是 MP2 / AC-3，Chromium 没有解码器 —— 不报错，就是 readyState 停在 1、黑屏；
+     * · 拉流半死 —— 同样不报错。
+     * 所以除了 video:error，还要接播放器抛的 tvbox-bad-codec / tvbox-no-data。
+     */
+    const fail = (reason: string): void => {
       const { picked: cur, lineIndex: idx } = latestRef.current
       const total = cur?.urls.length ?? 0
-      // 这条拉不起来就自己换下一条 —— 这正是「很多都不能观看」的地方，
-      // 不该让人一条条手动试
+      // 这条拉不起来就自己换下一条
       if (cur && idx + 1 < total) {
         setLineIndex(idx + 1)
-        notify(`这条线路拉不起来，已自动换到第 ${idx + 2} / ${total} 条`, 'warn')
+        notify(`这条线路放不了（${reason}），已自动换到第 ${idx + 2} / ${total} 条`, 'warn')
         return
       }
-      art.notice.show = '这个频道拉流失败，换一条线路试试'
-    })
+      art.notice.show = `这个频道内置播放器放不了：${reason}`
+      setStageError(reason)
+    }
+
+    art.on('video:error', () => fail('播放器报错'))
+    // 慢启动的源可能在看门狗报错之后才出画，一旦真的放起来就把提示撤掉
+    art.on('video:play', () => setStageError(''))
+    const onBadCodec = (ev: Event): void => {
+      const codec = (ev as CustomEvent<{ codec?: string }>).detail?.codec ?? '未知'
+      fail(`音轨是 ${codec}，内置播放器没有这个解码器`)
+    }
+    const onNoData = (ev: Event): void => {
+      const waited = (ev as CustomEvent<{ waited?: number }>).detail?.waited ?? 10
+      fail(`等了 ${waited} 秒还没拿到画面数据`)
+    }
+    el.addEventListener('tvbox-bad-codec', onBadCodec)
+    el.addEventListener('tvbox-no-data', onNoData)
+
     return () => {
+      el.removeEventListener('tvbox-bad-codec', onBadCodec)
+      el.removeEventListener('tvbox-no-data', onNoData)
       artRef.current = null
       art.destroy(false)
     }
-  }, [url, resolved?.referer, settings?.accent, notify])
+  }, [url, resolved?.referer, settings?.accent, notify, playerSeq])
 
   /** 点频道：先挑一条体检通过的线路，没有就当场探一遍 */
   const play = useCallback(
@@ -494,7 +526,38 @@ export function Live(): JSX.Element {
                     <div className="live-stage-msg-desc">正在挑一条能用的线路…</div>
                   </div>
                 ) : (
-                  <div className="live-stage" ref={stageRef} />
+                  <div className="live-stage-holder">
+                    <div className="live-stage" ref={stageRef} />
+                    {stageError ? (
+                      <div className="live-stage-error">
+                        <Icon name="alert" size={22} />
+                        <div className="live-stage-msg-title">内置播放器放不了这个频道</div>
+                        <div className="live-stage-msg-desc">{stageError}</div>
+                        <div className="live-stage-msg-desc">
+                          外部播放器（VLC / IINA）自带解码器，一般可以直接放。
+                        </div>
+                        <div className="live-stage-error-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              setStageError('')
+                              setPlayerSeq((n) => n + 1)
+                            }}
+                          >
+                            <Icon name="refresh" size={13} />
+                            再试一次
+                          </button>
+                          <ExternalPlayerButton
+                            url={url ?? ''}
+                            title={picked?.name ?? ''}
+                            className="btn btn-primary btn-sm"
+                            label="用外部播放器打开"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                 )}
                 <div className="player-url mono" title={url || rawUrl}>
                   <span className="player-url-text">{url || rawUrl}</span>

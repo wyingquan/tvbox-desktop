@@ -1,13 +1,27 @@
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import type { AiFrame, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
-import { getVodDetail } from './services/detail'
-import { summarizeEpisode, summarizeEpisodeVisual } from './services/ai'
-import { browseCategory, clearCategoryCache, listCategories } from './services/category'
-import { clearHomeCache, listHomeSections } from './services/home'
-import { clearLiveCache, loadLive } from './services/live'
+import type { AiFrame, AiStoryInput, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
+import { getVodDetail, measureSourceSpeeds } from './services/detail'
+import { summarizeEpisode, summarizeEpisodeVisual, summarizeStory } from './services/ai'
+import {
+  browseCategory,
+  clearCategoryCache,
+  listCategories,
+  prefetchCategory,
+  setCategoryUpdateListener
+} from './services/category'
+import { clearHomeCache, listHomeSections, setHomeUpdateListener } from './services/home'
+import { getHotData, onHotDataUpdate } from './services/hot'
+import { getExclusiveData, onExclusiveDataUpdate } from './services/exclusive'
+import { getDocData, onDocDataUpdate } from './services/doc'
+import { getDoubanPage, onDoubanDataUpdate } from './services/douban'
+import { getVerycdAll, getVerycdPage, onVerycdDataUpdate } from './services/verycd'
+import { getActorTopic, onActorDataUpdate } from './services/actors'
+import { getBiliPage } from './services/bili'
+import { addBlocked, clearBlocked, listBlocked, removeBlocked } from './services/blocklist'
+import { clearLiveCache, loadLive, setLiveUpdateListener } from './services/live'
 import { clearHealth, getHealth, probeLines } from './services/liveHealth'
 import { headersFor, resolveRoomUrl } from './services/streamResolve'
 import {
@@ -45,15 +59,29 @@ import {
 } from './services/sources'
 import { flushStore } from './services/store'
 
-// ── 数据目录：跟着程序走，不写 C 盘用户目录 ────────────────────────────────
-// 开发时是项目根下的 data/；打包后是 exe 同级的 data/（免安装便携形态）。
+// ── 数据目录 ─────────────────────────────────────────────────────────────
+// Windows：跟着程序走（便携形态），开发时是项目根下的 data/，打包后是 exe 同级的 data/。
+// macOS：放到 ~/Library/Application Support/TVBox Desktop。
+//        不能放在 .app 里面——应用拖到 /Applications、改名或覆盖升级，配置就跟着没了。
 // 必须在 app ready 之前调用，否则 Chromium 已经把缓存写进默认的 userData 了。
-const DATA_DIR = join(app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath(), 'data')
+const DATA_DIR =
+  process.platform === 'darwin'
+    ? join(app.getPath('appData'), 'TVBox Desktop')
+    : join(app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath(), 'data')
 
-/** 把老版本留在默认 userData 里的 store 文件搬过来，避免升级后配置丢失 */
+const STORE_FILES = [
+  'settings',
+  'sources',
+  'sites',
+  'history',
+  'favorites',
+  'bundled-sources'
+]
+
+/** 把旧位置的数据搬过来，避免换版本 / 换机器后配置丢失 */
 function migrateLegacyData(legacy: string): void {
   if (legacy === DATA_DIR) return
-  for (const name of ['settings', 'sources', 'sites']) {
+  for (const name of STORE_FILES) {
     const from = join(legacy, `${name}.json`)
     const to = join(DATA_DIR, `${name}.json`)
     if (existsSync(to) || !existsSync(from)) continue
@@ -63,21 +91,37 @@ function migrateLegacyData(legacy: string): void {
       // 搬不动就算了，用默认值重建
     }
   }
+  // 内置订阅的配置副本也一起搬，否则「配置源」里的条目会指向不存在的文件
+  const presetsFrom = join(legacy, 'presets')
+  const presetsTo = join(DATA_DIR, 'presets')
+  if (existsSync(presetsFrom) && !existsSync(presetsTo)) {
+    try {
+      cpSync(presetsFrom, presetsTo, { recursive: true })
+    } catch {
+      /* 订阅可以重新点「添加」再生成，失败不致命 */
+    }
+  }
 }
 
 function redirectUserData(): void {
-  const legacy = app.getPath('userData')
+  const defaultUserData = app.getPath('userData')
   try {
     mkdirSync(DATA_DIR, { recursive: true })
     app.setPath('userData', DATA_DIR)
-    // 缓存单独放一层，让 data/ 根目录只剩我们自己的几个 json
+    // 缓存单独放一层，让数据目录根下只剩我们自己的几个 json
     app.setPath('sessionData', join(DATA_DIR, 'session'))
   } catch (err) {
     // 建不出来（比如装到了只读位置）就退回默认目录，至少保证程序能启动
-    console.error('[data] 无法切到便携数据目录，继续用默认目录：', err)
+    console.error('[data] 无法切到数据目录，继续用默认目录：', err)
     return
   }
-  migrateLegacyData(legacy)
+  migrateLegacyData(defaultUserData)
+  // macOS 上旧版本把 data/ 写在了 .app 里面（Resources/app/data、MacOS/data），
+  // 这两种位置也顺手迁一次，省得用户升级后看到空列表。
+  if (process.platform === 'darwin') {
+    migrateLegacyData(join(app.getAppPath(), 'data'))
+    migrateLegacyData(join(dirname(app.getPath('exe')), 'data'))
+  }
 }
 
 redirectUserData()
@@ -231,12 +275,39 @@ function registerIpc(): void {
     getVodDetail(siteKey, vodId)
   )
 
+  ipcMain.handle(
+    IPC.categoryPrefetch,
+    (_e, bucket: string, sub: string, page: number, year: string) => {
+      prefetchCategory(bucket, sub, page, year)
+    }
+  )
+  setCategoryUpdateListener((update) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.categoryUpdated, update)
+    }
+  })
   ipcMain.handle(IPC.categoryList, () => listCategories())
-  ipcMain.handle(IPC.categoryBrowse, (_e, bucket: string, sub: string, page: number) =>
-    browseCategory(bucket, sub, page)
+  ipcMain.handle(IPC.categoryBrowse, (_e, bucket: string, sub: string, page: number, year: string) =>
+    browseCategory(bucket, sub, page, year, (result, done, total) => {
+      // 边取边推：界面先把已经回来的站点铺出来，不必等最慢的那个
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.categoryProgress, {
+          bucket,
+          sub,
+          year,
+          page,
+          done,
+          total,
+          result
+        })
+      }
+    })
   )
 
   ipcMain.handle(IPC.liveLoad, (_e, force?: boolean) => loadLive(Boolean(force)))
+  setLiveUpdateListener((result) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.liveUpdated, result)
+  })
   ipcMain.handle(IPC.liveResolve, (_e, url: string) => resolveRoomUrl(url))
   ipcMain.handle(IPC.liveHealth, () => getHealth())
   ipcMain.handle(IPC.liveProbe, (_e, urls: string[], options?: { timeout?: number; force?: boolean }) =>
@@ -257,7 +328,13 @@ function registerIpc(): void {
   ipcMain.handle(IPC.libraryClearHistory, () => clearHistory())
 
   ipcMain.handle(IPC.playerDetect, () => detectPlayers())
-  ipcMain.handle(IPC.playerOpen, (_e, url: string, title: string) => openInPlayer(url, title))
+  ipcMain.handle(
+    IPC.detailSpeeds,
+    (_e, items: Array<{ siteKey: string; vodId: string }>) => measureSourceSpeeds(items)
+  )
+  ipcMain.handle(IPC.playerOpen, (_e, url: string, title: string, playerPath?: string) =>
+    openInPlayer(url, title, playerPath)
+  )
 
   ipcMain.handle(IPC.parseList, () => listParses())
   ipcMain.handle(
@@ -272,9 +349,56 @@ function registerIpc(): void {
   ipcMain.handle(IPC.parseRemove, (_e, url: string) => removeParse(url))
   ipcMain.handle(IPC.parseResetStats, () => resetParseStats())
 
+  setHomeUpdateListener((sections) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.homeUpdated, sections)
+    }
+  })
   ipcMain.handle(IPC.homeSections, (_e, force?: boolean) => listHomeSections(force === true))
+  ipcMain.handle(IPC.hotGet, (_e, force?: boolean) => getHotData(force === true))
+  onHotDataUpdate((data) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.hotUpdated, data)
+  })
+  ipcMain.handle(IPC.exclusiveGet, (_e, force?: boolean) => getExclusiveData(force === true))
+  ipcMain.handle(IPC.docGet, (_e, force?: boolean) => getDocData(force === true))
+  onDocDataUpdate((data) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.docUpdated, data)
+  })
+  onExclusiveDataUpdate((data) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.exclusiveUpdated, data)
+  })
+
+  ipcMain.handle(IPC.doubanGet, (_e, query, force?: boolean) =>
+    getDoubanPage(query, force === true)
+  )
+  onDoubanDataUpdate((page) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.doubanUpdated, page)
+  })
+  ipcMain.handle(IPC.blocklistList, () => listBlocked())
+  ipcMain.handle(IPC.blocklistAdd, (_e, input: { name?: string; pic?: string }) => addBlocked(input))
+  ipcMain.handle(IPC.blocklistRemove, (_e, key: string) => removeBlocked(key))
+  ipcMain.handle(IPC.blocklistClear, () => clearBlocked())
+  ipcMain.handle(IPC.actorsGet, (_e, force?: boolean) => getActorTopic(force))
+  onActorDataUpdate((topic) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.actorsUpdated, topic)
+  })
+  ipcMain.handle(
+    IPC.biliGet,
+    (_e, zone: string, page?: number, order?: number, force?: boolean) =>
+      getBiliPage(zone, { page, order, force: force === true })
+  )
+  ipcMain.handle(IPC.verycdAll, (_e, channel: string, force?: boolean) =>
+    getVerycdAll(channel, force)
+  )
+  ipcMain.handle(IPC.verycdGet, (_e, channel: string, page?: number, force?: boolean) =>
+    getVerycdPage(channel, page ?? 1, force === true)
+  )
+  onVerycdDataUpdate((data) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.verycdUpdated, data)
+  })
 
   ipcMain.handle(IPC.aiSummary, (_e, input: AiSummaryInput) => summarizeEpisode(input))
+  ipcMain.handle(IPC.aiStory, (_e, input: AiStoryInput) => summarizeStory(input))
   ipcMain.handle(IPC.aiSummaryVisual, (_e, input: AiSummaryInput, frames: AiFrame[]) =>
     summarizeEpisodeVisual(input, frames)
   )

@@ -1,5 +1,6 @@
 import type { FavoriteItem, HistoryGroup, HistoryItem, LibrarySnapshot } from '@shared/types'
 import { readStore, writeStore } from './store'
+import { normalizeName } from '@shared/text'
 
 /**
  * 收藏与观看历史。
@@ -38,13 +39,7 @@ export async function listFavorites(): Promise<FavoriteItem[]> {
  * 刻意保守：只做上面这些，不去剥「第二季」「(国语)」这类后缀。
  * 宁可漏合（「庆余年」和「庆余年 第二季」算两条），也不要把不同季的进度串到一起。
  */
-export function normalizeName(name: string): string {
-  const key = name
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}]/gu, '')
-  return key || name.trim().toLowerCase()
-}
+
 
 /**
  * 按归一化片名把「一个源一条」的记录合成「一部剧一条」。

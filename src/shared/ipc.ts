@@ -27,9 +27,17 @@ export const IPC = {
   searchProgress: 'search:progress',
 
   detailGet: 'detail:get',
+  /** 给详情页的多个片源测速，快的前面 */
+  detailSpeeds: 'detail:speeds',
 
   categoryList: 'category:list',
   categoryBrowse: 'category:browse',
+  /** 后台预热某个分类页（鼠标划过就先把结果抓进缓存） */
+  categoryPrefetch: 'category:prefetch',
+  /** 主进程 → 渲染进程：分类浏览中每完成一个站点推一次 */
+  categoryProgress: 'category:progress',
+  /** 主进程 → 渲染进程：先用旧缓存上屏后，后台刷新完成推新的一页 */
+  categoryUpdated: 'category:updated',
 
   liveLoad: 'live:load',
   liveResolve: 'live:resolve',
@@ -59,10 +67,45 @@ export const IPC = {
 
   /** 首页内容位。force=true 时忽略缓存重新拉一遍 */
   homeSections: 'home:sections',
+  /** 主进程 → 渲染进程：后台刷新完成后的新内容位 */
+  homeUpdated: 'home:updated',
+
+  /** 当前热播：各大正版视频网站的热播电影、剧集 */
+  hotGet: 'hot:get',
+  /** 电视直播：后台刷新完频道表后推送更新 */
+  liveUpdated: 'live:updated',
+  /** 当前热播：后台补齐封面后推送更新 */
+  hotUpdated: 'hot:updated',
+  /** 纪录片专题 */
+  docGet: 'doc:get',
+  docUpdated: 'doc:updated',
+  /** 独播资源：后台刷新完推送更新 */
+  exclusiveUpdated: 'exclusive:updated',
+  /** 独播资源：各平台自己标了独播 / 出品的影视内容 */
+  exclusiveGet: 'exclusive:get',
+
+  /** 豆瓣电影：分类浏览豆瓣条目，点一张卡去找播放源 */
+  doubanGet: 'douban:get',
+  doubanUpdated: 'douban:updated',
+  /** VeryCD 资源频道 */
+  verycdGet: 'verycd:get',
+  /** 整个频道一次抓完（合并所有页） */
+  verycdAll: 'verycd:all',
+  biliGet: 'bili:get',
+  verycdUpdated: 'verycd:updated',
 
   aiSummary: 'ai:summary',
   /** 带上从播放器里抽出来的画面，让模型真的看一遍 */
-  aiSummaryVisual: 'ai:summary-visual'
+  aiSummaryVisual: 'ai:summary-visual',
+  /** 详情页的整部剧情分析 */
+  aiStory: 'ai:story',
+  /** 演员专题 */
+  blocklistList: 'blocklist:list',
+  blocklistAdd: 'blocklist:add',
+  blocklistRemove: 'blocklist:remove',
+  blocklistClear: 'blocklist:clear',
+  actorsGet: 'actors:get',
+  actorsUpdated: 'actors:updated'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
