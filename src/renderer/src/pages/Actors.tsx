@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { readList, writeList } from '../hooks/useListCache'
 import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import type { ActorProfile, ActorTopic } from '@shared/types'
@@ -12,7 +13,7 @@ import type { ActorProfile, ActorTopic } from '@shared/types'
  */
 export function Actors(): JSX.Element {
   const navigate = useNavigate()
-  const [data, setData] = useState<ActorTopic | null>(null)
+  const [data, setData] = useState<ActorTopic | null>(() => readList<ActorTopic>('actors'))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   /** 国家 / 地区和年龄是两个独立条件，可以同时选 */
@@ -21,10 +22,12 @@ export function Actors(): JSX.Element {
   const [openBio, setOpenBio] = useState<Record<string, boolean>>({})
 
   const load = useCallback(async (force: boolean): Promise<void> => {
-    setLoading(true)
+    setLoading(!readList<ActorTopic>('actors'))
     setError('')
     try {
-      setData(await window.api.actors.get(force))
+      const next = await window.api.actors.get(force)
+      setData(next)
+      writeList('actors', next)
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -41,6 +44,7 @@ export function Actors(): JSX.Element {
     () =>
       window.api.actors.onUpdated((next) => {
         setData(next)
+        writeList('actors', next)
       }),
     []
   )

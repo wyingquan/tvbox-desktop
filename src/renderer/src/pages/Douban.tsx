@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
+import { readList, writeList } from '../hooks/useListCache'
 import { useWatchedTitles } from '@/hooks/useWatched'
 import type { DoubanPage } from '@shared/types'
 
@@ -94,7 +95,10 @@ export function Douban(): JSX.Element {
   const load = useCallback(
     async (force: boolean): Promise<void> => {
       const id = ++reqId.current
-      setLoading(true)
+      const cacheKey = `douban:${type}|${tag}|${genre}|${year}|${page}`
+      const cached = readList<DoubanPage>(cacheKey)
+      if (cached && !force) setData(cached)
+      setLoading(!cached)
       setError('')
       try {
         const next = await window.api.douban.get(query, force)
@@ -107,6 +111,7 @@ export function Douban(): JSX.Element {
         }
         if (!next.hasMore) setMaxPage(query.page)
         setData(next)
+        writeList(cacheKey, next)
         if (force) notify('豆瓣已刷新', 'success')
       } catch (err) {
         if (id !== reqId.current) return
@@ -115,7 +120,7 @@ export function Douban(): JSX.Element {
         if (id === reqId.current) setLoading(false)
       }
     },
-    [query, notify]
+    [query, notify, type, tag, genre, year, page]
   )
 
   useEffect(() => {

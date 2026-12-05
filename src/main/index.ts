@@ -20,6 +20,8 @@ import { getDoubanPage, onDoubanDataUpdate } from './services/douban'
 import { getVerycdAll, getVerycdPage, onVerycdDataUpdate } from './services/verycd'
 import { getActorTopic, onActorDataUpdate } from './services/actors'
 import { getBiliPage } from './services/bili'
+import { aiFind } from './services/aiFind'
+import { getCatalogClasses, getCatalogPage } from './services/catalog'
 import { addBlocked, clearBlocked, listBlocked, removeBlocked } from './services/blocklist'
 import { clearLiveCache, loadLive, setLiveUpdateListener } from './services/live'
 import { clearHealth, getHealth, probeLines } from './services/liveHealth'
@@ -386,6 +388,11 @@ function registerIpc(): void {
     IPC.biliGet,
     (_e, zone: string, page?: number, order?: number, force?: boolean) =>
       getBiliPage(zone, { page, order, force: force === true })
+  )
+  ipcMain.handle(IPC.aiFind, (_e, query: string) => aiFind(query))
+  ipcMain.handle(IPC.catalogClasses, (_e, force?: boolean) => getCatalogClasses(force === true))
+  ipcMain.handle(IPC.catalogGet, (_e, opts?: { typeId?: number; year?: string; page?: number; force?: boolean }) =>
+    getCatalogPage(opts ?? {})
   )
   ipcMain.handle(IPC.verycdAll, (_e, channel: string, force?: boolean) =>
     getVerycdAll(channel, force)

@@ -15,6 +15,9 @@ import type {
   ConfigSource,
   BiliPage,
   BlockItem,
+  AiFindResult,
+  CatalogClass,
+  CatalogPage,
   DoubanPage,
   SourcePresetInfo,
   FavoriteItem,
@@ -206,6 +209,15 @@ const api = {
       ipcRenderer.invoke(IPC.biliGet, zone, page, order, force)
   },
 
+  catalog: {
+    /** 采集站整库的分类列表 */
+    classes: (force = false): Promise<CatalogClass[]> =>
+      ipcRenderer.invoke(IPC.catalogClasses, force),
+    /** 整库列表：分类 / 年份 / 页码 */
+    get: (opts?: { typeId?: number; year?: string; page?: number; force?: boolean }): Promise<CatalogPage> =>
+      ipcRenderer.invoke(IPC.catalogGet, opts ?? {})
+  },
+
   verycd: {
     /** 整个频道一次抓完，返回合并后的列表 */
     all: (channel: string, force?: boolean): Promise<VerycdPage> =>
@@ -287,7 +299,9 @@ const api = {
       ipcRenderer.invoke(IPC.aiSummaryVisual, input, frames),
     /** 详情页：整部片子的剧情分析 */
     story: (input: AiStoryInput): Promise<AiSummaryResult> =>
-      ipcRenderer.invoke(IPC.aiStory, input)
+      ipcRenderer.invoke(IPC.aiStory, input),
+    /** AI 找片：一句描述 → 可能的片子 + 本站能搜到的播放源 */
+    find: (query: string): Promise<AiFindResult> => ipcRenderer.invoke(IPC.aiFind, query)
   }
 }
 

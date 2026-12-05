@@ -735,3 +735,59 @@ export interface BiliPage {
   total?: number
   hasNext?: boolean
 }
+
+
+/** 资源库（采集站整库）里的一部片 */
+export interface CatalogItem {
+  id: string
+  title: string
+  pic?: string
+  remarks?: string
+  year?: string
+  area?: string
+  score?: string
+  typeName?: string
+}
+
+export interface CatalogClass {
+  id: number
+  name: string
+}
+
+export interface CatalogPage {
+  updatedAt: number
+  items: CatalogItem[]
+  page: number
+  total: number
+  pageCount: number
+  capped: boolean
+  typeId?: number
+  year?: string
+}
+
+
+/** AI 找片：一部可能对得上的片，以及本站能搜到的播放源 */
+export interface AiFindHit {
+  siteKey: string
+  siteName: string
+  vodId: string
+  vodName: string
+  vodPic?: string
+  remarks?: string
+  year?: string
+}
+
+export interface AiFindItem {
+  title: string
+  year?: string
+  type?: string
+  reason?: string
+  hits: AiFindHit[]
+}
+
+export interface AiFindResult {
+  query: string
+  ms: number
+  items: AiFindItem[]
+  note?: string
+}

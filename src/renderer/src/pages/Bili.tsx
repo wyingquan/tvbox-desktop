@@ -3,6 +3,7 @@ import type { BiliPage } from '@shared/types'
 import { Icon } from '../components/icons'
 import { Poster } from '../components/Poster'
 import { useApp } from '../store/useApp'
+import { readList, writeList } from '../hooks/useListCache'
 import { useWatchedTitles } from '../hooks/useWatched'
 
 /** key 与主进程 BILI_ZONES 对齐；lib=true 表示走片库（可翻页），false 表示榜单 */
@@ -48,12 +49,16 @@ export function Bili(): JSX.Element {
   const load = useCallback(
     async (force: boolean): Promise<void> => {
       const id = ++reqId.current
-      setLoading(true)
+      const cacheKey = `bili:${zone}:${isLib ? order : 0}:${isLib ? page : 1}`
+      const cached = readList<BiliPage>(cacheKey)
+      if (cached && !force) setData(cached)
+      setLoading(!cached)
       setError('')
       try {
         const next = await window.api.bili.get(zone, isLib ? page : 1, order, force)
         if (id !== reqId.current) return
         setData(next)
+        writeList(cacheKey, next)
         if (force) notify('B站列表已刷新', 'success')
       } catch (err) {
         if (id !== reqId.current) return

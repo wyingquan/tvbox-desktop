@@ -11,7 +11,8 @@ import { Exclusive } from '@/pages/Exclusive'
 import { Doc } from '@/pages/Doc'
 import { Douban } from '@/pages/Douban'
 import { Actors } from '@/pages/Actors'
-import { Verycd } from '@/pages/Verycd'
+import { Catalog } from '@/pages/Catalog'
+import { AiFind } from '@/pages/AiFind'
 import { Bili } from '@/pages/Bili'
 import { Overseas } from '@/pages/Overseas'
 import { Search } from '@/pages/Search'
@@ -55,7 +56,8 @@ export default function App(): JSX.Element {
             <Route path="/exclusive" element={<Exclusive />} />
             <Route path="/doc" element={<Doc />} />
             <Route path="/douban" element={<Douban />} />
-            <Route path="/verycd" element={<Verycd />} />
+            <Route path="/catalog" element={<Catalog />} />
+            <Route path="/ai-find" element={<AiFind />} />
             <Route path="/bili" element={<Bili />} />
             <Route path="/overseas" element={<Overseas />} />
             <Route path="/actors" element={<Actors />} />

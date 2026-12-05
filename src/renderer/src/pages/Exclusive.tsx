@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
+import { readList, writeList } from '@/hooks/useListCache'
 import type { HotBoard, HotData, HotItem, HotPlatform } from '@shared/types'
 
 /**
@@ -112,18 +113,19 @@ function Section({ board, onPick }: { board: HotBoard; onPick: (item: HotItem) =
 export function Exclusive(): JSX.Element {
   const navigate = useNavigate()
   const notify = useApp((s) => s.notify)
-  const [data, setData] = useState<HotData | null>(null)
+  const [data, setData] = useState<HotData | null>(() => readList<HotData>('exclusive'))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [tab, setTab] = useState<'all' | HotPlatform>('all')
 
   const load = useCallback(
     async (force: boolean): Promise<void> => {
-      setLoading(true)
+      setLoading(!readList<HotData>('exclusive'))
       setError('')
       try {
         const next = await window.api.exclusive.get(force)
         setData(next)
+        writeList('exclusive', next)
         if (force) notify('独播资源已刷新', 'success')
       } catch (err) {
         setError((err as Error).message)
@@ -134,12 +136,20 @@ export function Exclusive(): JSX.Element {
     [notify]
   )
 
+  // 有缓存也照样发一次请求：缓存立刻显示，网络结果回来后静默替换
   useEffect(() => {
-    if (!data) void load(false)
-  }, [data, load])
+    void load(false)
+  }, [load])
 
   // 缓存先出，后台刷新完再推一版
-  useEffect(() => window.api.exclusive.onUpdated((next) => setData(next)), [])
+  useEffect(
+    () =>
+      window.api.exclusive.onUpdated((next) => {
+        setData(next)
+        writeList('exclusive', next)
+      }),
+    []
+  )
 
   const pick = useCallback(
     (item: HotItem): void => {

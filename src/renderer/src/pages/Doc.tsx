@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
+import { readList, writeList } from '../hooks/useListCache'
 import { useWatchedTitles } from '@/hooks/useWatched'
 import type { HotBoard, HotData, HotItem, HotPlatform } from '@shared/types'
 
@@ -87,18 +88,19 @@ function Board({ board, onPick }: { board: HotBoard; onPick: (item: HotItem) => 
 export function Doc(): JSX.Element {
   const navigate = useNavigate()
   const notify = useApp((s) => s.notify)
-  const [data, setData] = useState<HotData | null>(null)
+  const [data, setData] = useState<HotData | null>(() => readList<HotData>('doc'))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [platform, setPlatform] = useState<HotPlatform | 'all'>('all')
 
   const load = useCallback(
     async (force: boolean): Promise<void> => {
-      setLoading(true)
+      setLoading(!readList<HotData>('doc'))
       setError('')
       try {
         const next = await window.api.doc.get(force)
         setData(next)
+        writeList('doc', next)
         if (force) notify('纪录片已刷新', 'success')
       } catch (err) {
         setError((err as Error).message)
@@ -109,11 +111,19 @@ export function Doc(): JSX.Element {
     [notify]
   )
 
+  // 有缓存也照样发一次请求：缓存立刻显示，网络结果回来后静默替换
   useEffect(() => {
-    if (!data) void load(false)
-  }, [data, load])
+    void load(false)
+  }, [load])
 
-  useEffect(() => window.api.doc.onUpdated((next) => setData(next)), [])
+  useEffect(
+    () =>
+      window.api.doc.onUpdated((next) => {
+        setData(next)
+        writeList('doc', next)
+      }),
+    []
+  )
 
   const pick = useCallback(
     (item: HotItem): void => {

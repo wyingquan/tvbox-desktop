@@ -257,6 +257,18 @@ async function callDeepSeek(cfg: Config, opts: CallOptions): Promise<AiSummaryRe
   }
 }
 
+/** 通用入口：给一段 system + user，拿回纯文本（AI 找片等场景用） */
+export async function askAi(
+  system: string,
+  user: string,
+  maxTokens = 1200,
+  timeout = 90_000
+): Promise<string> {
+  const cfg = await loadConfig()
+  const res = await callDeepSeek(cfg, { system, user, maxTokens, timeout })
+  return res.text
+}
+
 function buildStoryUser(input: AiStoryInput): string {
   const meta = [
     nonEmpty('片名', input.vodName),

@@ -4,6 +4,7 @@ import type { CategoryPage, Vod } from '@shared/types'
 import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
+import { readList, writeList } from '../hooks/useListCache'
 import { useWatchedTitles } from '@/hooks/useWatched'
 
 /**
@@ -54,12 +55,16 @@ export function Overseas(): JSX.Element {
   const load = useCallback(
     async (nextSub: string, nextPage: number, nextYear: string): Promise<void> => {
       const id = ++reqId.current
-      setLoading(true)
+      const cacheKey = `overseas:${nextSub}|${nextYear || 'all'}|${nextPage}`
+      const cached = readList<CategoryPage>(cacheKey)
+      if (cached) setData(cached)
+      setLoading(!cached)
       setError('')
       try {
         const res = await window.api.category.browse('电视剧', nextSub, nextPage, nextYear)
         if (id !== reqId.current) return
         setData(res)
+        writeList(cacheKey, res)
       } catch (err) {
         if (id !== reqId.current) return
         setError((err as Error).message)

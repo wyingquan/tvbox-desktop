@@ -92,6 +92,9 @@ export const IPC = {
   /** 整个频道一次抓完（合并所有页） */
   verycdAll: 'verycd:all',
   biliGet: 'bili:get',
+  catalogGet: 'catalog:get',
+  aiFind: 'ai:find',
+  catalogClasses: 'catalog:classes',
   verycdUpdated: 'verycd:updated',
 
   aiSummary: 'ai:summary',
