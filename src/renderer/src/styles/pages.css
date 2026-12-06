@@ -2709,42 +2709,61 @@
   line-height: 1.6;
 }
 
-/* 左栏加宽，海报和选集一起挤在这列里 */
+/* 左栏只放海报和操作按钮，选集并入右侧宽区 */
 .detail-aside {
-  flex: 0 0 300px;
+  flex: 0 0 236px;
 }
 .detail-aside .poster-detail {
   width: 100%;
   flex: none;
 }
-.aside-block {
+
+/* 右侧信息区里的选集：多列铺开，超长内部滚动 */
+.detail-main-episodes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.detail-main-eps {
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+/* 左栏片源：竖排紧凑卡片 */
+.aside-source {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-l);
-  background: var(--bg-2);
+  margin-top: var(--gap);
 }
-.aside-block .section-head {
-  margin: 0;
-}
-.aside-block .section-title {
+.aside-source-title {
   font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
 }
-.detail-aside-episodes .chips {
-  gap: 6px;
+.aside-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.detail-aside-episodes .episode-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  max-height: 320px;
-  overflow: auto;
-  padding-right: 2px;
+.aside-source-list .source-item {
+  padding: 8px 10px;
+  gap: 8px;
 }
-.detail-aside-episodes .episode {
-  font-size: 12px;
-  padding: 6px 4px;
+.aside-source-list .source-icon {
+  width: 24px;
+  height: 24px;
+}
+.aside-source-list .source-name {
+  font-size: 12.5px;
+}
+.aside-source-list .source-sub {
+  font-size: 11.5px;
+}
+.aside-source-list .source-go {
+  font-size: 11.5px;
 }
 
 /* ===== 演员专题 ===== */

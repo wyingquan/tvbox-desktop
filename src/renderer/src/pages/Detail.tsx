@@ -346,47 +346,59 @@ export function Detail(): JSX.Element {
             </div>
           ) : null}
 
-          {/* 选集直接放在海报下面，看完简介不用往下滚 */}
-
-      {detail.lines.length ? (
-      <div className="aside-block detail-aside-episodes">
-        <div className="section-head">
-          <div className="section-title">选集</div>
-          <button type="button" className="btn btn-sm" onClick={() => setReversed((v) => !v)}>
-            <Icon name="filter" size={13} /> {reversed ? '正序' : '倒序'}
-          </button>
-        </div>
-
-        {detail.lines.length > 1 ? (
-          <div className="chips">
-            {detail.lines.map((l, i) => (
-              <button
-                key={`${l.name}-${i}`}
-                type="button"
-                className={`chip ${i === lineIndex ? 'active' : ''}`}
-                onClick={() => setLineIndex(i)}
-              >
-                {l.name}
-                <span className="chip-count">{l.episodes.length}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        <div className="episode-grid">
-          {episodes.map((ep) => (
-            <Link
-              key={`${ep.index}-${ep.url}`}
-              className="episode"
-              to={`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${ep.index}`}
-              title={ep.name}
-            >
-              {ep.name}
-            </Link>
-          ))}
-        </div>
-      </div>
-      ) : null}
+          {/* 片源选择放在左栏，竖排排列 */}
+          {sources.length > 1 ? (
+            <div className="aside-source" id="source-picker">
+              <div className="aside-source-title">选择片源</div>
+              <div className="source-list aside-source-list">
+                {orderedSources.map((v) => {
+                  const active = v.siteKey === siteKey && v.vod_id === vodId
+                  const body = (
+                    <>
+                      <span className={`source-icon ${active ? 'on' : ''}`}>
+                        <Icon name={active ? 'check' : 'play'} size={14} />
+                      </span>
+                      <div className="source-main">
+                        <div className="source-name">
+                          {v.siteName}
+                          {active ? <span className="tag tag-accent">正在看</span> : null}
+                        </div>
+                        <div className="source-sub">
+                          {v.vod_remarks || (active ? '当前来源' : '点一下切到这个来源')}
+                          {speeds[v.siteKey] === -1 ? (
+                            <span className="source-ms dead">测速失败</span>
+                          ) : typeof speeds[v.siteKey] === 'number' ? (
+                            <span className="source-ms">{speeds[v.siteKey]}ms</span>
+                          ) : null}
+                          {v.vod_name && v.vod_name !== detail.vod_name ? (
+                            <span className="source-alias">该源片名：{v.vod_name}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                      {active ? null : (
+                        <span className="source-go">
+                          切换 <Icon name="chevron-right" size={13} />
+                        </span>
+                      )}
+                    </>
+                  )
+                  return active ? (
+                    <div key={`${v.siteKey}::${v.vod_id}`} className="source-item active">
+                      {body}
+                    </div>
+                  ) : (
+                    <Link
+                      key={`${v.siteKey}::${v.vod_id}`}
+                      className="source-item"
+                      to={`/detail/${encodeURIComponent(v.siteKey)}/${encodeURIComponent(v.vod_id)}`}
+                    >
+                      {body}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
         <div className="detail-info">
           <h1 className="detail-title">{detail.vod_name}</h1>
@@ -437,6 +449,47 @@ export function Detail(): JSX.Element {
             }}
           />
 
+          {/* 选集放在右侧宽区，多列铺开，不再挤进左侧窄栏 */}
+          {detail.lines.length ? (
+            <div className="detail-main-episodes">
+              <div className="section-head">
+                <div className="section-title">选集</div>
+                <button type="button" className="btn btn-sm" onClick={() => setReversed((v) => !v)}>
+                  <Icon name="filter" size={13} /> {reversed ? '正序' : '倒序'}
+                </button>
+              </div>
+
+              {detail.lines.length > 1 ? (
+                <div className="chips">
+                  {detail.lines.map((l, i) => (
+                    <button
+                      key={`${l.name}-${i}`}
+                      type="button"
+                      className={`chip ${i === lineIndex ? 'active' : ''}`}
+                      onClick={() => setLineIndex(i)}
+                    >
+                      {l.name}
+                      <span className="chip-count">{l.episodes.length}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="episode-grid detail-main-eps">
+                {episodes.map((ep) => (
+                  <Link
+                    key={`${ep.index}-${ep.url}`}
+                    className="episode"
+                    to={`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${ep.index}`}
+                    title={ep.name}
+                  >
+                    {ep.name}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           {detail.lines.length ? null : (
             <div className="banner banner-warn" style={{ marginTop: 8 }}>
               这个站点没有返回可播放的剧集地址，换一个来源试试。
@@ -450,70 +503,12 @@ export function Detail(): JSX.Element {
                 e.preventDefault()
                 document.getElementById('source-picker')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
               }}>
-                在下面选一个片源
+                在左侧选片源
               </Link>
             </div>
           ) : null}
         </div>
       </div>
-
-      {sources.length > 1 ? (
-        <div className="section" id="source-picker">
-          <div className="section-head">
-            <div className="section-title">选择片源</div>
-            <span className="text-3 fs-12">
-              同一部影片在 {sources.length} 个站点上都有，已按响应速度排序（快的在前），点一下换源
-            </span>
-          </div>
-          <div className="source-list">
-            {orderedSources.map((v) => {
-              const active = v.siteKey === siteKey && v.vod_id === vodId
-              const body = (
-                <>
-                  <span className={`source-icon ${active ? 'on' : ''}`}>
-                    <Icon name={active ? 'check' : 'play'} size={14} />
-                  </span>
-                  <div className="source-main">
-                    <div className="source-name">
-                      {v.siteName}
-                      {active ? <span className="tag tag-accent">正在看</span> : null}
-                    </div>
-                    <div className="source-sub">
-                      {v.vod_remarks || (active ? '当前来源' : '点一下切到这个来源')}
-                      {speeds[v.siteKey] === -1 ? (
-                        <span className="source-ms dead">测速失败</span>
-                      ) : typeof speeds[v.siteKey] === 'number' ? (
-                        <span className="source-ms">{speeds[v.siteKey]}ms</span>
-                      ) : null}
-                      {v.vod_name && v.vod_name !== detail.vod_name ? (
-                        <span className="source-alias">该源片名：{v.vod_name}</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  {active ? null : (
-                    <span className="source-go">
-                      切换 <Icon name="chevron-right" size={13} />
-                    </span>
-                  )}
-                </>
-              )
-              return active ? (
-                <div key={`${v.siteKey}::${v.vod_id}`} className="source-item active">
-                  {body}
-                </div>
-              ) : (
-                <Link
-                  key={`${v.siteKey}::${v.vod_id}`}
-                  className="source-item"
-                  to={`/detail/${encodeURIComponent(v.siteKey)}/${encodeURIComponent(v.vod_id)}`}
-                >
-                  {body}
-                </Link>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
 
     </div>
   )

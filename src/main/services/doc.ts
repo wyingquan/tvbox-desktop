@@ -125,29 +125,83 @@ async function fetchCctvDoc(): Promise<HotItem[]> {
     `https://search.cctv.com/search.php?qtext=${encodeURIComponent('纪录片')}&type=video`,
     { timeout: 15, header: { Referer: 'https://tv.cctv.com/' } }
   )
+
   const out: HotItem[] = []
   const seen = new Set<string>()
-  const re = /title="([^"]{2,40})"/g
+
+  /** 标题清洗：去掉「纪录片《X》」「《X（纪录片）》」这类包装 */
+  const clean = (raw: string): string => {
+    let t = raw.replace(/\s+/g, ' ').trim()
+    // 反复剥壳：「纪录片《X》」「《X》（纪录片）」「四集电视纪录片《X》」都收成 X
+    for (let i = 0; i < 3; i += 1) {
+      t = t
+        .replace(/^纪录片/, '')
+        .replace(/\s*[（(]纪录片[）)]$/, '')
+        .replace(/纪录片$/, '')
+        .replace(/^《(.*)》$/, '$1')
+        .trim()
+    }
+    const inner = /^[^《》]{0,8}《([^》]{2,26})》$/.exec(t)
+    return inner ? inner[1] : t
+  }
+
+  const accept = (title: string): boolean =>
+    title.length >= 2 && title.length <= 26 && !CCTV_DOC_NOISE.test(title) && !seen.has(title)
+
+  /**
+   * 结果页里每条都有一张 243×307 的竖版海报（img_1、img_2…），
+   * 跟在它后面的第一个 title 就是这条的标题。之前只抓了标题、把图丢了，
+   * 界面上就只剩「深蓝渐变 + 片名」的占位块。
+   */
+  const imgRe = /<img[^>]*?src="([^"]+)"[^>]*?id="img_(\d+)"[^>]*?>/g
+  const blocks: Array<{ end: number; cover: string }> = []
   let m: RegExpExecArray | null
-  while ((m = re.exec(html))) {
-    const raw = m[1]
-      .replace(/^纪录片《?/, '')
-      .replace(/》$/, '')
-      .replace(/（纪录片）$/, '')
-      .replace(/\(纪录片\)$/, '')
-      .trim()
-    if (raw.length < 2 || raw.length > 26) continue
-    if (CCTV_DOC_NOISE.test(raw) || seen.has(raw)) continue
-    seen.add(raw)
+  while ((m = imgRe.exec(html))) {
+    const cover = m[1].replace(/^http:/, 'https:')
+    if (!/cctvpic\.com/.test(cover)) continue
+    blocks.push({ end: m.index + m[0].length, cover })
+  }
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const from = blocks[i].end
+    // 只在这条自己的范围内找标题，别串到下一条
+    const to = blocks[i + 1]?.end ?? Math.min(html.length, from + 4000)
+    const seg = html.slice(from, to)
+    const t = /title="([^"]{2,40})"/.exec(seg)
+    if (!t) continue
+    const title = clean(t[1])
+    if (!accept(title)) continue
+    seen.add(title)
     out.push({
-      id: `cctv-doc-${raw}`,
-      title: raw,
+      id: `cctv-doc-${title}`,
+      title,
       platform: 'cctv',
       kind: 'doc',
       meta: '央视纪录片',
-      link: `https://search.cctv.com/search.php?qtext=${encodeURIComponent(raw)}&type=video`
+      cover: blocks[i].cover,
+      link: `https://search.cctv.com/search.php?qtext=${encodeURIComponent(title)}&type=video`
     })
+    if (out.length >= LIMIT) break
   }
+
+  // 页面结构变了、一张图都没解析出来时，退回「只有标题」的老路子，至少不空屏
+  if (!out.length) {
+    const titleRe = /title="([^"]{2,40})"/g
+    while ((m = titleRe.exec(html))) {
+      const title = clean(m[1])
+      if (!accept(title)) continue
+      seen.add(title)
+      out.push({
+        id: `cctv-doc-${title}`,
+        title,
+        platform: 'cctv',
+        kind: 'doc',
+        meta: '央视纪录片',
+        link: `https://search.cctv.com/search.php?qtext=${encodeURIComponent(title)}&type=video`
+      })
+    }
+  }
+
   if (!out.length) throw new Error('央视纪录片没有解析出内容')
   return out.slice(0, LIMIT)
 }
