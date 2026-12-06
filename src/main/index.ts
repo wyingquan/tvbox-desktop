@@ -446,9 +446,18 @@ function registerIpc(): void {
       getBiliPage(zone, { page, order, force: force === true })
   )
   ipcMain.handle(IPC.aiFind, (e, query: string) =>
-    aiFind(query, (text) => {
-      if (!e.sender.isDestroyed()) e.sender.send(IPC.aiStep, text)
-    })
+    aiFind(
+      query,
+      (text) => {
+        if (!e.sender.isDestroyed()) e.sender.send(IPC.aiStep, text)
+      },
+      (item, done, total) => {
+        if (!e.sender.isDestroyed()) e.sender.send(IPC.aiPartial, { item, done, total })
+      },
+      (items) => {
+        if (!e.sender.isDestroyed()) e.sender.send(IPC.aiPlan, items)
+      }
+    )
   )
   ipcMain.handle(IPC.catalogClasses, (_e, force?: boolean) => getCatalogClasses(force === true))
   ipcMain.handle(IPC.catalogGet, (_e, opts?: { typeId?: number; year?: string; page?: number; force?: boolean }) =>

@@ -833,6 +833,13 @@ export interface AiFindResult {
   phases?: { guess: number; search: number }
 }
 
+/** AI 找片的逐条产出：一部片搜完就推一次，界面可以边搜边显示 */
+export interface AiFindPartial {
+  item: AiFindItem
+  done: number
+  total: number
+}
+
 /** 成人空间扩展片单（豆瓣题材标签聚合而来） */
 export interface MatureAutoItem {
   id: string

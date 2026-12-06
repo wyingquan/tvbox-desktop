@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import type { AiFindResult } from '@shared/types'
+import type { AiFindItem, AiFindResult } from '@shared/types'
 import { Icon } from '../components/icons'
 import { Poster } from '../components/Poster'
 import { useApp } from '../store/useApp'
@@ -14,6 +14,12 @@ const EXAMPLES = [
   '一部日本动画电影，讲一个女孩在乡下过暑假、遇到奇怪生物'
 ]
 
+/** 边搜边显示的卡片：AI 一猜出来就有骨架，源搜到了再补进去 */
+interface LiveCard {
+  item: AiFindItem
+  done: boolean
+}
+
 export function AiFind(): JSX.Element {
   const navigate = useNavigate()
   const notify = useApp((s) => s.notify)
@@ -23,13 +29,33 @@ export function AiFind(): JSX.Element {
   const [error, setError] = useState('')
   // 主进程推过来的当前步骤，既显示在页面中间，也同步到底部状态栏
   const [step, setStep] = useState('')
+  // 跑的过程中逐条长出来的卡片（完成后由 result 接管）
+  const [live, setLive] = useState<LiveCard[]>([])
 
   useEffect(() => {
-    const off = window.api.ai.onStep((text) => {
-      setStep(text)
-      updateTask(`AI 找片 · ${text}`, 6)
+    // AI 猜出片名：先把骨架铺开，别让用户对着转圈干等
+    const offPlan = window.api.ai.onPlan((items) => {
+      setLive(items.map((item) => ({ item, done: false })))
     })
-    return off
+    // 某部片搜完：立刻把这行填上源
+    const offPartial = window.api.ai.onPartial(({ item }) => {
+      setLive((prev) => {
+        const idx = prev.findIndex((c) => c.item.title === item.title)
+        if (idx < 0) return [...prev, { item, done: true }]
+        const next = [...prev]
+        next[idx] = { item, done: true }
+        return next
+      })
+    })
+    const offStep = window.api.ai.onStep((t) => {
+      setStep(t)
+      updateTask(`AI 找片 · ${t}`, 6)
+    })
+    return () => {
+      offPlan()
+      offPartial()
+      offStep()
+    }
   }, [])
 
   const run = async (query: string): Promise<void> => {
@@ -41,6 +67,8 @@ export function AiFind(): JSX.Element {
     setText(q)
     setLoading(true)
     setError('')
+    setResult(null)
+    setLive([])
     setStep('第 1 步：把描述发给 AI，让它猜是哪几部片…')
     beginTask('AI 找片 · 第 1 步：把描述发给 AI，让它猜是哪几部片…', 6)
     try {
@@ -60,6 +88,69 @@ export function AiFind(): JSX.Element {
       endTask(6)
     }
   }
+
+  const renderCard = (item: AiFindItem, done: boolean): JSX.Element => {
+    const finished = done || !loading
+    return (
+      <div className="ai-find-card" key={`${item.title}-${item.year ?? ''}`}>
+        <div className="ai-find-poster">
+          {item.hits[0]?.vodPic ? (
+            <Poster src={item.hits[0].vodPic} name={item.title} />
+          ) : (
+            <div className="poster poster-ph">
+              <span className="poster-ph-title">{item.title}</span>
+            </div>
+          )}
+        </div>
+        <div className="ai-find-body">
+          <div className="ai-find-title">
+            {item.title}
+            {item.year ? <span className="ai-find-year">{item.year}</span> : null}
+            {item.type ? <span className="ai-find-type">{item.type}</span> : null}
+            {!finished ? (
+              <span className="ai-find-type">
+                <span className="spin" style={{ width: 10, height: 10, verticalAlign: '-1px' }} /> 正在找源
+              </span>
+            ) : null}
+          </div>
+          {item.reason ? <div className="ai-find-reason">{item.reason}</div> : null}
+          {item.hits.length ? (
+            <div className="ai-find-hits">
+              <span className="ai-find-hits-label">本站可看</span>
+              {item.hits.map((hit) => (
+                <button
+                  key={`${hit.siteKey}-${hit.vodId}`}
+                  type="button"
+                  className="actor-work-chip"
+                  title={`${hit.siteName} · ${hit.vodName}${hit.remarks ? ` · ${hit.remarks}` : ''}`}
+                  onClick={() => navigate(`/detail/${hit.siteKey}/${hit.vodId}`)}
+                >
+                  <Icon name="play" size={11} />
+                  {hit.siteName}
+                  {hit.remarks ? <span className="actor-work-year">{hit.remarks}</span> : null}
+                </button>
+              ))}
+            </div>
+          ) : finished ? (
+            <div className="ai-find-nohit">
+              本站没搜到源
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => navigate(`/search?wd=${encodeURIComponent(item.title)}`)}
+              >
+                去搜索页看看
+              </button>
+            </div>
+          ) : (
+            <div className="ai-find-nohit">正在 9 个片源里找播放地址…</div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const liveDone = live.filter((c) => c.done).length
 
   return (
     <div className="page ai-find-page">
@@ -107,12 +198,23 @@ export function AiFind(): JSX.Element {
         ))}
       </div>
 
+      {/* 跑的过程中：先铺骨架，再一行行填源 */}
       {loading ? (
-        <div className="empty">
-          <span className="spin" />
-          <div className="empty-sub">{step || 'AI 在想是哪几部片子，再去各站找源…'}</div>
-          <div className="empty-sub fs-12 text-3">步骤会实时显示在底部状态栏</div>
-        </div>
+        <>
+          <div className="ai-find-summary">
+            <span className="spin" style={{ width: 12, height: 12, marginRight: 8, verticalAlign: '-2px' }} />
+            {step || 'AI 在想是哪几部片子，再去各站找源…'}
+            {live.length ? (
+              <span className="text-3 fs-12">
+                {' '}
+                · 已查完 {liveDone}/{live.length} 部
+              </span>
+            ) : null}
+          </div>
+          {live.length ? (
+            <div className="ai-find-list">{live.map((c) => renderCard(c.item, c.done))}</div>
+          ) : null}
+        </>
       ) : null}
 
       {error && !loading ? (
@@ -144,58 +246,7 @@ export function AiFind(): JSX.Element {
 
           {result.note ? <div className="ai-find-note">{result.note}</div> : null}
 
-          <div className="ai-find-list">
-            {result.items.map((item) => (
-              <div className="ai-find-card" key={`${item.title}-${item.year ?? ''}`}>
-                <div className="ai-find-poster">
-                  {item.hits[0]?.vodPic ? (
-                    <Poster src={item.hits[0].vodPic} name={item.title} />
-                  ) : (
-                    <div className="poster poster-ph">
-                      <span className="poster-ph-title">{item.title}</span>
-                    </div>
-                  )}
-                </div>
-                <div className="ai-find-body">
-                  <div className="ai-find-title">
-                    {item.title}
-                    {item.year ? <span className="ai-find-year">{item.year}</span> : null}
-                    {item.type ? <span className="ai-find-type">{item.type}</span> : null}
-                  </div>
-                  {item.reason ? <div className="ai-find-reason">{item.reason}</div> : null}
-                  {item.hits.length ? (
-                    <div className="ai-find-hits">
-                      <span className="ai-find-hits-label">本站可看</span>
-                      {item.hits.map((hit) => (
-                        <button
-                          key={`${hit.siteKey}-${hit.vodId}`}
-                          type="button"
-                          className="actor-work-chip"
-                          title={`${hit.siteName} · ${hit.vodName}${hit.remarks ? ` · ${hit.remarks}` : ''}`}
-                          onClick={() => navigate(`/detail/${hit.siteKey}/${hit.vodId}`)}
-                        >
-                          <Icon name="play" size={11} />
-                          {hit.siteName}
-                          {hit.remarks ? <span className="actor-work-year">{hit.remarks}</span> : null}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="ai-find-nohit">
-                      本站没搜到源
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => navigate(`/search?wd=${encodeURIComponent(item.title)}`)}
-                      >
-                        去搜索页看看
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+          <div className="ai-find-list">{result.items.map((item) => renderCard(item, true))}</div>
         </>
       ) : null}
 

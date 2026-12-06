@@ -18,6 +18,8 @@ import type {
   BiliVideoItem,
   BiliVideoPlay,
   BlockItem,
+  AiFindItem,
+  AiFindPartial,
   AiFindResult,
   CatalogClass,
   CatalogPage,
@@ -381,6 +383,22 @@ const api = {
       ipcRenderer.invoke(IPC.aiStory, input),
     /** AI 找片：一句描述 → 可能的片子 + 本站能搜到的播放源 */
     find: (query: string): Promise<AiFindResult> => ipcRenderer.invoke(IPC.aiFind, query),
+    /** 订阅候选片单骨架：AI 一猜出来就推，界面立刻显示片名与理由 */
+    onPlan: (cb: (items: AiFindItem[]) => void): (() => void) => {
+      const handler = (_e: unknown, items: AiFindItem[]): void => cb(items)
+      ipcRenderer.on(IPC.aiPlan, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiPlan, handler)
+      }
+    },
+    /** 订阅逐条产出：某部片搜完立刻推过来，界面可以边搜边显示 */
+    onPartial: (cb: (p: AiFindPartial) => void): (() => void) => {
+      const handler = (_e: unknown, p: AiFindPartial): void => cb(p)
+      ipcRenderer.on(IPC.aiPartial, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiPartial, handler)
+      }
+    },
     /** 订阅 AI 找片的实时步骤（「正在让 AI 猜片名…」「找源 3/6…」），返回取消订阅函数 */
     onStep: (cb: (text: string) => void): (() => void) => {
       const handler = (_e: unknown, text: string): void => cb(text)

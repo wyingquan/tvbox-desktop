@@ -47,8 +47,15 @@ function parseGuesses(text: string): RawGuess[] {
 }
 
 export type AiStepFn = (text: string) => void
+export type AiItemFn = (item: AiFindItem, done: number, total: number) => void
+export type AiPlanFn = (items: AiFindItem[]) => void
 
-export async function aiFind(query: string, onStep?: AiStepFn): Promise<AiFindResult> {
+export async function aiFind(
+  query: string,
+  onStep?: AiStepFn,
+  onItem?: AiItemFn,
+  onPlan?: AiPlanFn
+): Promise<AiFindResult> {
   const text = (query ?? '').trim()
   if (!text) throw new Error('先写一句你想找的片子是什么样的')
   const started = Date.now()
@@ -57,6 +64,14 @@ export async function aiFind(query: string, onStep?: AiStepFn): Promise<AiFindRe
       onStep?.(t)
     } catch {
       // 进度只是锦上添花，推不出去不能影响主流程
+    }
+  }
+  /** 一部片搜完就推给界面，边搜边显示，不用等 6 部全跑完 */
+  const emit = (item: AiFindItem, done: number, total: number): void => {
+    try {
+      onItem?.(item, done, total)
+    } catch {
+      // 同上
     }
   }
 
@@ -86,6 +101,20 @@ export async function aiFind(query: string, onStep?: AiStepFn): Promise<AiFindRe
 
   // 注意：不能并发调 searchAll —— 它内部用一个全局 token，新的调用会把上一个取消掉。
   // 这里自己按站点并发搜，每个片名 3 路同时跑，6 个片名分 2 批。
+  // 骨架先推出去：界面立刻能看到 6 个片名和理由，源一边搜一边填
+  const skeleton: AiFindItem[] = guesses.map((g) => ({
+    title: (g.title ?? '').trim(),
+    year: (g.year ?? '').trim() || undefined,
+    type: (g.type ?? '').trim() || undefined,
+    reason: (g.reason ?? '').trim() || undefined,
+    hits: []
+  }))
+  try {
+    onPlan?.(skeleton)
+  } catch {
+    // 同上
+  }
+
   step('第 2 步：读取可用片源清单…')
   // 默认超时是 20 秒，一个死站就能把整体拖到几十秒；找片只认「快」，慢站直接放弃
   const sites = (await searchableSites()).map((s) => ({ ...s, timeout: 8 }))
@@ -145,13 +174,15 @@ export async function aiFind(query: string, onStep?: AiStepFn): Promise<AiFindRe
       const hits = await searchOne(title)
       done += 1
       step(`第 3 步：已经查完 ${done}/${guesses.length} 部——《${title}》${hits.length ? `有 ${hits.length} 个源` : '没搜到'}`)
-      items[index] = {
+      const item: AiFindItem = {
         title,
         year: (guess.year ?? '').trim() || undefined,
         type: (guess.type ?? '').trim() || undefined,
         reason: (guess.reason ?? '').trim() || undefined,
         hits
       }
+      items[index] = item
+      emit(item, done, guesses.length)
     }
   }
   await Promise.all(Array.from({ length: Math.min(6, guesses.length) }, () => worker()))

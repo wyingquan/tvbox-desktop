@@ -3330,3 +3330,8 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.ai-find-more {
+  font-size: 10.5px;
+  color: var(--text-4);
+  padding: 0 3px;
+}

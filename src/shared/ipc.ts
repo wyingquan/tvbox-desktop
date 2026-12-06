@@ -122,6 +122,10 @@ export const IPC = {
   aiFind: 'ai:find',
   /** AI 找片的实时进度（主进程 → 渲染进程，显示在底部状态栏） */
   aiStep: 'ai:step',
+  /** AI 找片：某一部片已经搜完，先推给界面显示（不等全部跑完） */
+  aiPartial: 'ai:partial',
+  /** AI 找片：猜出候选片单后先推一份骨架，界面立刻能显示片名和理由 */
+  aiPlan: 'ai:plan',
   catalogClasses: 'catalog:classes',
   verycdUpdated: 'verycd:updated',
 
