@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // 采集站里「XX解说 / 一口气看完」这类二创短片和正片同名同封面，默认挡掉
   filterCommentary: true,
   skipAds: true,
+  prefetch: true,
   externalPlayer: { command: '', args: ['{url}'], prefer: ['PotPlayer', 'mpv', 'VLC'] },
   window: { width: 1440, height: 900 },
   // API Key 默认留空：没填之前「AI 总结本集」按钮会提示去设置页填

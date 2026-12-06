@@ -368,6 +368,8 @@ export interface AppSettings {
   filterCommentary: boolean
   /** 播放时过滤 m3u8 清单里插播的广告段（博彩 / 引流短片） */
   skipAds: boolean
+  /** 多连接并行预取分片，绕开采集站 CDN 的单连接限速 */
+  prefetch: boolean
   externalPlayer: ExternalPlayerConfig
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */

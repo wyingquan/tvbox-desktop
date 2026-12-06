@@ -27,7 +27,8 @@ export function Player(): JSX.Element {
   const runSearch = useApp((s) => s.runSearch);
   const recordHistory = useApp((s) => s.recordHistory);
   const filterCommentary = settings?.filterCommentary ?? true;
-  const skipAds = settings?.skipAds ?? true;
+  const skipAds = settings?.skipAds ?? true
+  const prefetch = settings?.prefetch ?? true;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const artRef = useRef<Artplayer | null>(null);
@@ -147,6 +148,7 @@ export function Player(): JSX.Element {
         referer,
         accent: settings?.accent,
         skipAds,
+        prefetch,
         onAdsStripped: reportAds,
       });
       artRef.current = art;
@@ -199,7 +201,7 @@ export function Player(): JSX.Element {
     // 依赖只留 url / referer / accent：把 detail 的字段放进依赖会让详情加载完成后
     // 重建播放器实例，正在播的流会被打断。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episode?.url, referer, settings?.accent, skipAds]);
+  }, [episode?.url, referer, settings?.accent, skipAds, prefetch]);
 
   const openExternal = useCallback(async (): Promise<void> => {
     if (!episode) return;

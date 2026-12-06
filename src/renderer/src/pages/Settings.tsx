@@ -691,6 +691,21 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               不少片源会把十几秒的博彩广告切成独立一段塞进正片中间，这里按清单整段摘掉；直播不受影响
             </div>
           </div>
+          <div className="field" style={{ flex: '1 1 260px' }}>
+            <label>多连接并行预取</label>
+            <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
+              <Switch
+                checked={draft.prefetch}
+                onChange={(next) => setDraft({ ...draft, prefetch: next })}
+              />
+              <span className="fs-13 text-2">
+                {draft.prefetch ? '5 路并发预取下几片' : '单连接顺序拉取'}
+              </span>
+            </div>
+            <div className="field-hint">
+              采集站 CDN 常按单连接限速（实测单连接 0.45MB/s、6 路 2.5MB/s），并发预取能明显减少「放两秒转三秒」
+            </div>
+          </div>
         </div>
 
         <div className="field" style={{ marginTop: 8 }}>

@@ -1,7 +1,8 @@
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { isHls } from '@/utils/media'
-import { makeAdFilterLoader, type AdStripResult } from '@/utils/adFilter'
+import { makeStreamLoader, type AdStripResult } from '@/utils/adFilter'
+import { FragmentPrefetcher } from '@/utils/prefetch'
 
 /**
  * Artplayer 的构造被播放页（点播）和直播页共用，所以抽到这里。
@@ -13,7 +14,8 @@ function makeM3u8Loader(
   referer: string | undefined,
   live: boolean,
   skipAds?: boolean,
-  onAdsStripped?: (result: AdStripResult) => void
+  onAdsStripped?: (result: AdStripResult) => void,
+  prefetch?: boolean
 ) {
   return function playM3u8(video: HTMLVideoElement, url: string, art: Artplayer): void {
     const host = art as Artplayer & { hls?: Hls }
@@ -22,6 +24,12 @@ function makeM3u8Loader(
       host.hls = undefined
     }
     if (Hls.isSupported()) {
+      // 点播才预取：直播的清单一直在往前滚，预取窗口没有意义还会抢带宽
+      const prefetcher =
+        prefetch && !live
+          ? new FragmentPrefetcher({ concurrency: 5, ahead: 12, referer })
+          : undefined
+
       const hls = new Hls({
         // 公开采集站的 CDN 实测在 20KB/s～200KB/s 之间剧烈抖动，还会整片超时。
         // 缓冲给浅了（原来是 30s）就会「放两秒转三秒」，所以点播把水位拉高，
@@ -56,9 +64,15 @@ function makeM3u8Loader(
         abrBandWidthFactor: live ? 0.95 : 0.85,
         abrBandWidthUpFactor: live ? 0.7 : 0.6,
         // 清单里插的博彩广告在加载层直接摘掉，播放器根本看不到那几段
-        ...(skipAds && !live
+        // 清单过滤 + 分片预取都放在这一层加载器里
+        ...(skipAds || prefetcher
           ? {
-              loader: makeAdFilterLoader(referer, (result) => onAdsStripped?.(result))
+              loader: makeStreamLoader({
+                referer,
+                skipAds: Boolean(skipAds) && !live,
+                prefetcher,
+                onStripped: (result) => onAdsStripped?.(result)
+              })
             }
           : {}),
         xhrSetup: referer
@@ -233,6 +247,7 @@ function makeM3u8Loader(
         art.notice.show = `播放出错：${data.details}`
       })
       art.on('destroy', () => {
+        prefetcher?.stop()
         clearStall()
         clearTimeout(watchdog)
         video.removeEventListener('loadeddata', onDataReady)
@@ -261,6 +276,8 @@ export interface ArtOptions {
   skipAds?: boolean
   /** 过滤掉广告后回调一次，页面拿它做提示 */
   onAdsStripped?: (result: AdStripResult) => void
+  /** 多连接并行预取分片：绕开 CDN 的单连接限速 */
+  prefetch?: boolean
 }
 
 export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
@@ -281,7 +298,8 @@ export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
               opts.referer,
               Boolean(opts.live),
               opts.skipAds,
-              opts.onAdsStripped
+              opts.onAdsStripped,
+              opts.prefetch
             )
           }
         }

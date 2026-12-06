@@ -1,4 +1,5 @@
 import Hls from 'hls.js'
+import { FragmentPrefetcher, makeHitStats } from '@/utils/prefetch'
 
 /**
  * 插播广告过滤。
@@ -31,6 +32,28 @@ const PLAYLIST_CONTEXTS = new Set(['manifest', 'level', 'audioTrack', 'subtitleT
 
 function isPlaylistContext(type: string | undefined): boolean {
   return Boolean(type && PLAYLIST_CONTEXTS.has(type))
+}
+
+/** 分片请求的 context.type：点播实测是 'media-fragment'，旧版 SDK 用 'fragment' */
+const FRAGMENT_CONTEXTS = new Set(['media-fragment', 'fragment'])
+
+function isFragmentContext(type: string | undefined): boolean {
+  return Boolean(type && FRAGMENT_CONTEXTS.has(type))
+}
+
+/** 从 media playlist 里抽出分片地址（按 baseUrl 补成绝对地址） */
+function parseSegmentUrls(text: string, baseUrl: string): string[] {
+  const out: string[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    try {
+      out.push(new URL(line, baseUrl).href)
+    } catch {
+      out.push(line)
+    }
+  }
+  return out
 }
 
 /** URL 里出现这些独立路径段，基本就是广告位 */
@@ -206,19 +229,31 @@ export function stripAds(text: string, baseUri = ''): AdStripResult | null {
   return { text: out.join('\n'), removedGroups: cuts.length, removedSeconds, cuts }
 }
 
+export interface StreamLoaderOptions {
+  /** 分片请求带的 Referer */
+  referer?: string
+  /** 是否摘掉清单里插播的广告 */
+  skipAds?: boolean
+  /** 多连接并行预取器；不传就退化成普通加载 */
+  prefetcher?: FragmentPrefetcher
+  /** 摘掉广告后的回调 */
+  onStripped?: (result: AdStripResult) => void
+}
+
 /**
- * 包一层 hls.js 的 loader：清单响应落地前先过一遍广告过滤。
+ * 包一层 hls.js 的 loader，做两件事：
+ *   1. 清单响应落地前过一遍广告过滤（manifest / level 两种 context）；
+ *   2. 分片请求先问预取器，命中内存就直接回调，不走单连接限速的 CDN。
  *
- * 主清单（manifest）和子清单（level）都会经过这里，所以一层就够。
- * 任何异常都吞掉——过滤失败最多是广告照播，不能因为这一步让整集放不出来。
+ * 任何异常都吞掉并回退到 hls.js 自己的加载路径——加速 / 去广告都不能
+ * 变成「放不出来」的理由。
  */
-export function makeAdFilterLoader(
-  referer: string | undefined,
-  onStripped: (result: AdStripResult) => void
-): typeof Hls.DefaultConfig.loader {
+export function makeStreamLoader(opts: StreamLoaderOptions): typeof Hls.DefaultConfig.loader {
   interface LoaderCtx {
     type?: string
     url?: string
+    rangeStart?: number
+    rangeEnd?: number
   }
   interface LoaderResp {
     data?: unknown
@@ -234,25 +269,72 @@ export function makeAdFilterLoader(
   type LoaderBase = new (config: unknown) => LoaderImpl
   const Base = Hls.DefaultConfig.loader as unknown as LoaderBase
 
-  class AdFilterLoader extends Base {
+  // 同一份清单 hls.js 会重复加载，重复 setPlaylist 会把已经下好的分片清空
+  let lastPlaylistKey = ''
+
+  class StreamLoader extends Base {
     load(context: LoaderCtx, config: unknown, callbacks: LoaderCbs): void {
+      const prefetcher = opts.prefetcher
+
+      // ① 分片：先看预取器里有没有
+      if (
+        prefetcher &&
+        isFragmentContext(context.type) &&
+        context.rangeStart === undefined &&
+        context.url
+      ) {
+        const hit = prefetcher.take(context.url)
+        if (hit) {
+          hit
+            .then((data) => {
+              const response = { url: context.url, data }
+              const stats = makeHitStats(data.byteLength)
+              // hls.js 会拿 networkDetails 读响应头（点播基本用不到），给个最小替身
+              const fakeXhr = {
+                status: 200,
+                response: data,
+                responseURL: context.url,
+                getResponseHeader: (): null => null
+              }
+              callbacks.onSuccess(response, stats, context, fakeXhr)
+            })
+            .catch(() => {
+              // 预取失败（超时 / 404）：老老实实自己再拉一次
+              super.load(context, config, callbacks)
+            })
+          return
+        }
+      }
+
+      // ② 普通路径：清单响应顺手过滤广告 + 喂预取器
       const original = callbacks.onSuccess
       callbacks.onSuccess = (response, stats, ctx, xhr): void => {
         try {
           const data = response?.data
-          const isPlaylist =
-            isPlaylistContext(context.type) &&
-            typeof data === 'string' &&
-            data.includes('#EXTM3U')
-          if (isPlaylist) {
-            const result = stripAds(data as string, context.url ?? '')
-            if (result && result.removedGroups > 0) {
-              response.data = result.text
-              onStripped(result)
+          if (isPlaylistContext(context.type) && typeof data === 'string' && data.includes('#EXTM3U')) {
+            let text = data as string
+
+            if (opts.skipAds) {
+              const stripped = stripAds(text, context.url ?? '')
+              if (stripped && stripped.removedGroups > 0) {
+                text = stripped.text
+                response.data = text
+                opts.onStripped?.(stripped)
+              }
+            }
+
+            // 只有 media playlist 才有分片列表
+            if (prefetcher && /#EXTINF:/i.test(text)) {
+              const urls = parseSegmentUrls(text, context.url ?? '')
+              const key = `${context.url ?? ''}|${urls.length}|${urls[0] ?? ''}|${urls[urls.length - 1] ?? ''}`
+              if (urls.length && key !== lastPlaylistKey) {
+                lastPlaylistKey = key
+                prefetcher.setPlaylist(urls, urls[0])
+              }
             }
           }
         } catch {
-          /* 过滤失败就当没过滤 */
+          /* 过滤 / 预取失败就当没做 */
         }
         original(response, stats, ctx, xhr)
       }
@@ -260,5 +342,5 @@ export function makeAdFilterLoader(
     }
   }
 
-  return AdFilterLoader as unknown as typeof Hls.DefaultConfig.loader
+  return StreamLoader as unknown as typeof Hls.DefaultConfig.loader
 }
