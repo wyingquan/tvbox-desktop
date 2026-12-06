@@ -706,6 +706,56 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               采集站 CDN 常按单连接限速（实测单连接 0.45MB/s、6 路 2.5MB/s），并发预取能明显减少「放两秒转三秒」
             </div>
           </div>
+          <div className="field" style={{ flex: '1 1 260px' }}>
+            <label>底部遮挡条（遮水印）</label>
+            <div className="hstack" style={{ paddingTop: 6, gap: 10, flexWrap: 'wrap' }}>
+              <Switch
+                checked={draft.coverBar.bottom.enabled}
+                onChange={(next) =>
+                  setDraft({ ...draft, coverBar: { ...draft.coverBar, bottom: { ...draft.coverBar.bottom, enabled: next } } })
+                }
+              />
+              <span className="fs-13 text-2">{draft.coverBar.bottom.enabled ? '已开启' : '已关闭'}</span>
+              {draft.coverBar.bottom.enabled ? (
+                <input
+                  type="range"
+                  min={4}
+                  max={24}
+                  value={draft.coverBar.bottom.height}
+                  onChange={(e) =>
+                    setDraft({ ...draft, coverBar: { ...draft.coverBar, bottom: { ...draft.coverBar.bottom, height: Number(e.target.value) } } })
+                  }
+                />
+              ) : null}
+            </div>
+            <div className="field-hint">
+              压进画面底部的博彩赞助字幕是烧录水印，播放器层无法擦除；开启后用黑色遮罩盖住底部，高度可调，可能连带挡住正片底部字幕。
+            </div>
+          </div>
+          <div className="field" style={{ flex: '1 1 260px' }}>
+            <label>顶部遮挡条</label>
+            <div className="hstack" style={{ paddingTop: 6, gap: 10, flexWrap: 'wrap' }}>
+              <Switch
+                checked={draft.coverBar.top.enabled}
+                onChange={(next) =>
+                  setDraft({ ...draft, coverBar: { ...draft.coverBar, top: { ...draft.coverBar.top, enabled: next } } })
+                }
+              />
+              <span className="fs-13 text-2">{draft.coverBar.top.enabled ? '已开启' : '已关闭'}</span>
+              {draft.coverBar.top.enabled ? (
+                <input
+                  type="range"
+                  min={4}
+                  max={20}
+                  value={draft.coverBar.top.height}
+                  onChange={(e) =>
+                    setDraft({ ...draft, coverBar: { ...draft.coverBar, top: { ...draft.coverBar.top, height: Number(e.target.value) } } })
+                  }
+                />
+              ) : null}
+            </div>
+            <div className="field-hint">盖住画面顶部黑边里的一行赞助文字；压在画面中间人物上的水印遮不掉，优先换个干净片源。</div>
+          </div>
         </div>
 
         <div className="field" style={{ marginTop: 8 }}>

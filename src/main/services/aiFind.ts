@@ -46,37 +46,65 @@ function parseGuesses(text: string): RawGuess[] {
   }
 }
 
-export async function aiFind(query: string): Promise<AiFindResult> {
+export type AiStepFn = (text: string) => void
+
+export async function aiFind(query: string, onStep?: AiStepFn): Promise<AiFindResult> {
   const text = (query ?? '').trim()
   if (!text) throw new Error('先写一句你想找的片子是什么样的')
   const started = Date.now()
+  const step = (t: string): void => {
+    try {
+      onStep?.(t)
+    } catch {
+      // 进度只是锦上添花，推不出去不能影响主流程
+    }
+  }
 
+  step('第 1 步：把描述发给 AI，让它猜是哪几部片…')
+  const guessStart = Date.now()
   const answer = await askAi(SYSTEM, `用户要找的片子：${text}`, 900, 90_000)
+  const guessMs = Date.now() - guessStart
   const guesses = parseGuesses(answer)
     .filter((g) => (g.title ?? '').trim().length > 0)
     .slice(0, 6)
 
   if (!guesses.length) {
+    step(`第 1 步完成：AI 也没能对应到具体片子（用了 ${Math.round(guessMs / 1000)} 秒）`)
     return {
       query: text,
       ms: Date.now() - started,
       items: [],
+      phases: { guess: guessMs, search: 0 },
       note: '这句描述我没能对应到具体片子，补充一点细节（年代、国家、主演、某个情节）再试一次。'
     }
   }
 
+  const titles = guesses.map((g) => (g.title ?? '').trim()).filter(Boolean)
+  step(
+    `第 1 步完成：AI 猜出 ${guesses.length} 部（${titles.slice(0, 3).join('、')}${titles.length > 3 ? ' 等' : ''}），用了 ${Math.round(guessMs / 1000)} 秒`
+  )
+
   // 注意：不能并发调 searchAll —— 它内部用一个全局 token，新的调用会把上一个取消掉。
   // 这里自己按站点并发搜，每个片名 3 路同时跑，6 个片名分 2 批。
-  const sites = await searchableSites()
+  step('第 2 步：读取可用片源清单…')
+  // 默认超时是 20 秒，一个死站就能把整体拖到几十秒；找片只认「快」，慢站直接放弃
+  const sites = (await searchableSites()).map((s) => ({ ...s, timeout: 8 }))
+  const parallelSites = Math.min(3, sites.length)
+  step(`第 3 步：在 ${sites.length} 个片源里逐部找播放地址（6 部并行、每部 ${parallelSites} 路、单站 8 秒超时）…`)
+
+  const searchStart = Date.now()
+  let done = 0
 
   const searchOne = async (title: string): Promise<AiFindHit[]> => {
     const hits: AiFindHit[] = []
     const seen = new Set<string>()
     let index = 0
+    const t0 = Date.now()
     const worker = async (): Promise<void> => {
       for (;;) {
         const i = index++
-        if (i >= sites.length || hits.length >= 6) return
+        // 这一部最多查 10 秒，宁可少一个源也别把整次搜索拖住
+        if (i >= sites.length || hits.length >= 6 || Date.now() - t0 > 10_000) return
         const site = sites[i]
         try {
           const result = await searchSite(site, title, 3)
@@ -102,7 +130,7 @@ export async function aiFind(query: string): Promise<AiFindResult> {
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(4, sites.length) }, () => worker()))
+    await Promise.all(Array.from({ length: parallelSites }, () => worker()))
     return hits.slice(0, 4)
   }
 
@@ -115,6 +143,8 @@ export async function aiFind(query: string): Promise<AiFindResult> {
       const guess = guesses[index]
       const title = (guess.title ?? '').trim()
       const hits = await searchOne(title)
+      done += 1
+      step(`第 3 步：已经查完 ${done}/${guesses.length} 部——《${title}》${hits.length ? `有 ${hits.length} 个源` : '没搜到'}`)
       items[index] = {
         title,
         year: (guess.year ?? '').trim() || undefined,
@@ -124,15 +154,22 @@ export async function aiFind(query: string): Promise<AiFindResult> {
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(3, guesses.length) }, () => worker()))
+  await Promise.all(Array.from({ length: Math.min(6, guesses.length) }, () => worker()))
 
   // 有源的排前面，其次保持模型给的顺序
   items.sort((a, b) => Number(b.hits.length > 0) - Number(a.hits.length > 0))
+
+  const searchMs = Date.now() - searchStart
+  const withSource = items.filter((i) => i.hits.length).length
+  step(
+    `完成：${items.length} 部里 ${withSource} 部本站有源，总用时 ${Math.round((Date.now() - started) / 1000)} 秒（猜片名 ${Math.round(guessMs / 1000)}s + 找源 ${Math.round(searchMs / 1000)}s）`
+  )
 
   return {
     query: text,
     ms: Date.now() - started,
     items,
+    phases: { guess: guessMs, search: searchMs },
     note: items.some((i) => i.hits.length) ? undefined : '这些片本站片源里都没搜到，可以按片名去搜索页手动找找看。'
   }
 }

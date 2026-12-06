@@ -370,6 +370,11 @@ export interface AppSettings {
   skipAds: boolean
   /** 多连接并行预取分片，绕开采集站 CDN 的单连接限速 */
   prefetch: boolean
+  /** 播放器遮挡条：盖住烧录在画面上边缘 / 下边缘的赞助字幕水印（遮住，不是擦除） */
+  coverBar: {
+    bottom: { enabled: boolean; height: number }
+    top: { enabled: boolean; height: number }
+  }
   externalPlayer: ExternalPlayerConfig
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */
@@ -824,6 +829,8 @@ export interface AiFindResult {
   ms: number
   items: AiFindItem[]
   note?: string
+  /** 各阶段耗时（毫秒）：让用户看清时间花在「猜片名」还是「找源」 */
+  phases?: { guess: number; search: number }
 }
 
 /** 成人空间扩展片单（豆瓣题材标签聚合而来） */

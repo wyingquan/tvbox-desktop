@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { AiFindResult } from '@shared/types'
 import { Icon } from '../components/icons'
 import { Poster } from '../components/Poster'
 import { useApp } from '../store/useApp'
 import { readList, writeList } from '../hooks/useListCache'
+import { beginTask, endTask, updateTask } from '../store/activity'
 
 const EXAMPLES = [
   '小时候看过一个男主穿越成皇帝、身边太监很能打的剧',
@@ -20,6 +21,16 @@ export function AiFind(): JSX.Element {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<AiFindResult | null>(null)
   const [error, setError] = useState('')
+  // 主进程推过来的当前步骤，既显示在页面中间，也同步到底部状态栏
+  const [step, setStep] = useState('')
+
+  useEffect(() => {
+    const off = window.api.ai.onStep((text) => {
+      setStep(text)
+      updateTask(`AI 找片 · ${text}`, 6)
+    })
+    return off
+  }, [])
 
   const run = async (query: string): Promise<void> => {
     const q = query.trim()
@@ -30,6 +41,8 @@ export function AiFind(): JSX.Element {
     setText(q)
     setLoading(true)
     setError('')
+    setStep('第 1 步：把描述发给 AI，让它猜是哪几部片…')
+    beginTask('AI 找片 · 第 1 步：把描述发给 AI，让它猜是哪几部片…', 6)
     try {
       const next = await window.api.ai.find(q)
       setResult(next)
@@ -44,6 +57,7 @@ export function AiFind(): JSX.Element {
       }
     } finally {
       setLoading(false)
+      endTask(6)
     }
   }
 
@@ -96,7 +110,8 @@ export function AiFind(): JSX.Element {
       {loading ? (
         <div className="empty">
           <span className="spin" />
-          <div className="empty-sub">AI 在想是哪几部片子，再去各站找源，通常 20–45 秒…</div>
+          <div className="empty-sub">{step || 'AI 在想是哪几部片子，再去各站找源…'}</div>
+          <div className="empty-sub fs-12 text-3">步骤会实时显示在底部状态栏</div>
         </div>
       ) : null}
 
@@ -118,7 +133,13 @@ export function AiFind(): JSX.Element {
             {result.items.filter((i) => i.hits.length).length
               ? `，其中 ${result.items.filter((i) => i.hits.length).length} 部本站有源`
               : ''}
-            <span className="text-3 fs-12"> · 用时 {Math.round(result.ms / 1000)} 秒</span>
+            <span className="text-3 fs-12">
+              {' '}
+              · 用时 {Math.round(result.ms / 1000)} 秒
+              {result.phases
+                ? `（猜片名 ${Math.round(result.phases.guess / 1000)}s + 找源 ${Math.round(result.phases.search / 1000)}s）`
+                : ''}
+            </span>
           </div>
 
           {result.note ? <div className="ai-find-note">{result.note}</div> : null}

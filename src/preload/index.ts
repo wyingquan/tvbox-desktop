@@ -380,7 +380,15 @@ const api = {
     story: (input: AiStoryInput): Promise<AiSummaryResult> =>
       ipcRenderer.invoke(IPC.aiStory, input),
     /** AI 找片：一句描述 → 可能的片子 + 本站能搜到的播放源 */
-    find: (query: string): Promise<AiFindResult> => ipcRenderer.invoke(IPC.aiFind, query)
+    find: (query: string): Promise<AiFindResult> => ipcRenderer.invoke(IPC.aiFind, query),
+    /** 订阅 AI 找片的实时步骤（「正在让 AI 猜片名…」「找源 3/6…」），返回取消订阅函数 */
+    onStep: (cb: (text: string) => void): (() => void) => {
+      const handler = (_e: unknown, text: string): void => cb(text)
+      ipcRenderer.on(IPC.aiStep, handler)
+      return () => {
+        ipcRenderer.removeListener(IPC.aiStep, handler)
+      }
+    }
   }
 }
 

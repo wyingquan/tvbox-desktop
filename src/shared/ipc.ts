@@ -120,6 +120,8 @@ export const IPC = {
   biliGet: 'bili:get',
   catalogGet: 'catalog:get',
   aiFind: 'ai:find',
+  /** AI 找片的实时进度（主进程 → 渲染进程，显示在底部状态栏） */
+  aiStep: 'ai:step',
   catalogClasses: 'catalog:classes',
   verycdUpdated: 'verycd:updated',
 

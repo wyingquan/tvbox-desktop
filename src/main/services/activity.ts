@@ -63,7 +63,7 @@ export function flushActivityClock(): void {
 }
 
 export function setActivity(text: string): void {
-  const clean = (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 48)
+  const clean = (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 96)
   if (clean) activity = clean
 }
 

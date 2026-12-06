@@ -21,14 +21,37 @@ export function Player(): JSX.Element {
   const sites = useApp((s) => s.sites);
   const details = useApp((s) => s.details);
   const loadDetail = useApp((s) => s.loadDetail);
-  const settings = useApp((s) => s.settings);
+  const settings = useApp((s) => s.settings)
+  const updateSettings = useApp((s) => s.updateSettings);
   const notify = useApp((s) => s.notify);
   const searchResults = useApp((s) => s.search.results);
   const runSearch = useApp((s) => s.runSearch);
   const recordHistory = useApp((s) => s.recordHistory);
   const filterCommentary = settings?.filterCommentary ?? true;
   const skipAds = settings?.skipAds ?? true
-  const prefetch = settings?.prefetch ?? true;
+  const prefetch = settings?.prefetch ?? true
+  const coverBar = settings?.coverBar ?? {
+    bottom: { enabled: false, height: 12 },
+    top: { enabled: false, height: 8 }
+  }
+
+  // 本地 ref 做乐观同步：store 的 settings 是异步回写的，快速连点时第二次不能读到旧值
+  const coverRef = useRef(coverBar)
+  useEffect(() => {
+    coverRef.current = settings?.coverBar ?? coverBar
+  }, [settings, coverBar])
+  const toggleCover = (side: 'bottom' | 'top'): void => {
+    const cur = coverRef.current
+    const next = { ...cur, [side]: { ...cur[side], enabled: !cur[side].enabled } }
+    coverRef.current = next
+    void updateSettings({ coverBar: next })
+  }
+  const setCoverHeight = (side: 'bottom' | 'top', height: number): void => {
+    const cur = coverRef.current
+    const next = { ...cur, [side]: { ...cur[side], height } }
+    coverRef.current = next
+    void updateSettings({ coverBar: next })
+  }
 
   const containerRef = useRef<HTMLDivElement>(null);
   const artRef = useRef<Artplayer | null>(null);
@@ -367,6 +390,12 @@ export function Player(): JSX.Element {
         <div className="player-main">
           <div className="player-stage">
             <div ref={containerRef} className="player-stage-inner" />
+            {coverBar.top.enabled ? (
+              <div className="player-cover-bar top" style={{ height: `${coverBar.top.height}%` }} />
+            ) : null}
+            {coverBar.bottom.enabled ? (
+              <div className="player-cover-bar bottom" style={{ height: `${coverBar.bottom.height}%` }} />
+            ) : null}
             {resolving ? (
               <div className="player-stage-note">
                 <span className="spin" />
@@ -406,6 +435,46 @@ export function Player(): JSX.Element {
             >
               下一集 <Icon name="chevron-right" size={13} />
             </button>
+            <button
+              type="button"
+              className={`btn btn-sm${coverBar.bottom.enabled ? ' btn-ghost' : ''}`}
+              title="盖住画面底部烧录的赞助字幕 / 水印（遮挡，不是擦除）"
+              onClick={() => toggleCover('bottom')}
+            >
+              <Icon name="filter" size={13} /> 遮底条
+            </button>
+            {coverBar.bottom.enabled ? (
+              <input
+                type="range"
+                min={4}
+                max={24}
+                step={1}
+                value={coverBar.bottom.height}
+                className="cover-bar-range"
+                title="底部遮挡条高度（占画面百分比）"
+                onChange={(e) => setCoverHeight('bottom', Number(e.target.value))}
+              />
+            ) : null}
+            <button
+              type="button"
+              className={`btn btn-sm${coverBar.top.enabled ? ' btn-ghost' : ''}`}
+              title="盖住画面顶部黑边里的赞助字幕 / 水印"
+              onClick={() => toggleCover('top')}
+            >
+              <Icon name="filter" size={13} /> 遮顶条
+            </button>
+            {coverBar.top.enabled ? (
+              <input
+                type="range"
+                min={4}
+                max={20}
+                step={1}
+                value={coverBar.top.height}
+                className="cover-bar-range"
+                title="顶部遮挡条高度（占画面百分比）"
+                onChange={(e) => setCoverHeight('top', Number(e.target.value))}
+              />
+            ) : null}
             <span className="grow" />
             <ExternalPlayerButton
               url={episode?.url ?? ""}

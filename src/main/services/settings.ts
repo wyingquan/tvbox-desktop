@@ -15,6 +15,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   filterCommentary: true,
   skipAds: true,
   prefetch: true,
+  coverBar: {
+    bottom: { enabled: false, height: 12 },
+    top: { enabled: false, height: 8 }
+  },
   externalPlayer: { command: '', args: ['{url}'], prefer: ['PotPlayer', 'mpv', 'VLC'] },
   window: { width: 1440, height: 900 },
   // API Key 默认留空：没填之前「AI 总结本集」按钮会提示去设置页填
@@ -28,7 +32,11 @@ export async function getSettings(): Promise<AppSettings> {
     ...stored,
     externalPlayer: { ...DEFAULT_SETTINGS.externalPlayer, ...(stored.externalPlayer ?? {}) },
     window: { ...DEFAULT_SETTINGS.window, ...(stored.window ?? {}) },
-    ai: { ...DEFAULT_SETTINGS.ai, ...(stored.ai ?? {}) }
+    ai: { ...DEFAULT_SETTINGS.ai, ...(stored.ai ?? {}) },
+    coverBar: {
+      bottom: { ...DEFAULT_SETTINGS.coverBar.bottom, ...(stored.coverBar?.bottom ?? {}) },
+      top: { ...DEFAULT_SETTINGS.coverBar.top, ...(stored.coverBar?.top ?? {}) }
+    }
   }
 }
 
