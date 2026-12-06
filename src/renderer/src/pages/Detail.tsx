@@ -56,7 +56,6 @@ export function Detail(): JSX.Element {
   const [error, setError] = useState('')
   const [lineIndex, setLineIndex] = useState(0)
   const [retryTick, setRetryTick] = useState(0)
-  const [descOpen, setDescOpen] = useState(false)
   const [reversed, setReversed] = useState(false)
 
   /**
@@ -93,7 +92,6 @@ export function Detail(): JSX.Element {
     setLoading(true)
     setError('')
     setLineIndex(0)
-    setDescOpen(false)
     beginTask(`正在读取《${preview?.name ?? '影片'}》详情`)
     loadDetail(siteKey, vodId)
       .then((d) => {
@@ -419,18 +417,7 @@ export function Detail(): JSX.Element {
           ) : null}
 
           {desc ? (
-            <div className="detail-desc-box">
-              <div className={`detail-desc${descOpen ? ' open' : ''}`}>{desc}</div>
-              {desc.length > 96 || desc.split('\n').length > 2 ? (
-                <button
-                  type="button"
-                  className="detail-desc-toggle"
-                  onClick={() => setDescOpen((v) => !v)}
-                >
-                  {descOpen ? '收起' : '展开全部'}
-                </button>
-              ) : null}
-            </div>
+            <div className="detail-desc">{desc}</div>
           ) : null}
 
           {/* AI 剧情分析：整部片子的梗概，用户点了才请求 */}

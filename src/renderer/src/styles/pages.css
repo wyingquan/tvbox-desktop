@@ -1065,51 +1065,13 @@
   line-height: 1.5;
 }
 
-.detail-desc-box {
-  position: relative;
-}
-
 .detail-desc {
   position: relative;
   font-size: 13px;
   line-height: 1.75;
   color: var(--text-2);
-  max-height: 92px;
-  overflow: hidden;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.detail-desc::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 22px;
-  background: linear-gradient(transparent, var(--bg));
-  pointer-events: none;
-}
-
-.detail-desc.open {
-  max-height: none;
-}
-
-.detail-desc.open::after {
-  display: none;
-}
-
-.detail-desc-toggle {
-  margin-top: 4px;
-  border: none;
-  background: none;
-  padding: 0;
-  color: var(--accent);
-  font-size: 12px;
-  cursor: pointer;
-}
-.detail-desc-toggle:hover {
-  text-decoration: underline;
 }
 
 .detail-actions {

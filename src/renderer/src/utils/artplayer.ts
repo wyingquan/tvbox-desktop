@@ -1,6 +1,7 @@
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { isHls } from '@/utils/media'
+import { makeAdFilterLoader, type AdStripResult } from '@/utils/adFilter'
 
 /**
  * Artplayer 的构造被播放页（点播）和直播页共用，所以抽到这里。
@@ -8,7 +9,12 @@ import { isHls } from '@/utils/media'
  */
 
 /** 给 hls.js 的分片请求带上 Referer：不少 CDN 会校验来源 */
-function makeM3u8Loader(referer: string | undefined, live: boolean) {
+function makeM3u8Loader(
+  referer: string | undefined,
+  live: boolean,
+  skipAds?: boolean,
+  onAdsStripped?: (result: AdStripResult) => void
+) {
   return function playM3u8(video: HTMLVideoElement, url: string, art: Artplayer): void {
     const host = art as Artplayer & { hls?: Hls }
     if (host.hls) {
@@ -49,6 +55,12 @@ function makeM3u8Loader(referer: string | undefined, live: boolean) {
         // 升档保守、降档果断：源慢时最怕 ABR 反复横跳
         abrBandWidthFactor: live ? 0.95 : 0.85,
         abrBandWidthUpFactor: live ? 0.7 : 0.6,
+        // 清单里插的博彩广告在加载层直接摘掉，播放器根本看不到那几段
+        ...(skipAds && !live
+          ? {
+              loader: makeAdFilterLoader(referer, (result) => onAdsStripped?.(result))
+            }
+          : {}),
         xhrSetup: referer
           ? (xhr): void => {
               try {
@@ -245,6 +257,10 @@ export interface ArtOptions {
   poster?: string
   /** 直播源通常没有时长/倍速的意义 */
   live?: boolean
+  /** 是否过滤清单里插播的广告段（博彩 / 引流短片） */
+  skipAds?: boolean
+  /** 过滤掉广告后回调一次，页面拿它做提示 */
+  onAdsStripped?: (result: AdStripResult) => void
 }
 
 export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
@@ -258,7 +274,17 @@ export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
     // 或 `'option.poster' ...`，而 React 没有错误边界时会把整棵组件树卸载 —— 整页白屏。
     ...(opts.poster ? { poster: opts.poster } : {}),
     ...(hls
-      ? { type: 'm3u8' as const, customType: { m3u8: makeM3u8Loader(opts.referer, Boolean(opts.live)) } }
+      ? {
+          type: 'm3u8' as const,
+          customType: {
+            m3u8: makeM3u8Loader(
+              opts.referer,
+              Boolean(opts.live),
+              opts.skipAds,
+              opts.onAdsStripped
+            )
+          }
+        }
       : {}),
     autoplay: true,
     volume: 0.8,

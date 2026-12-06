@@ -1,84 +1,87 @@
-import Artplayer from 'artplayer'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { EmptyState } from '@/components/EmptyState'
-import { Poster } from '@/components/Poster'
-import { ExternalPlayerButton } from '@/components/ExternalPlayerButton'
-import { Icon } from '@/components/icons'
-import { beginTask, endTask, updateTask } from '@/store/activity'
-import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
-import { createArt } from '@/utils/artplayer'
-import { isDirectMedia, isHls, pickPlayableLine } from '@/utils/media'
+import Artplayer from "artplayer";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { EmptyState } from "@/components/EmptyState";
+import { Poster } from "@/components/Poster";
+import { ExternalPlayerButton } from "@/components/ExternalPlayerButton";
+import { Icon } from "@/components/icons";
+import { beginTask, endTask, updateTask } from "@/store/activity";
+import { detailKey, findSourceGroup, useApp } from "@/store/useApp";
+import { createArt } from "@/utils/artplayer";
+import { isDirectMedia, isHls, pickPlayableLine } from "@/utils/media";
 
 export function Player(): JSX.Element {
-  const params = useParams()
-  const siteKey = params.siteKey ?? ''
-  const vodId = params.vodId ?? ''
-  const lineIndex = Number(params.lineIndex ?? 0) || 0
-  const epIndex = Number(params.epIndex ?? 0) || 0
+  const params = useParams();
+  const siteKey = params.siteKey ?? "";
+  const vodId = params.vodId ?? "";
+  const lineIndex = Number(params.lineIndex ?? 0) || 0;
+  const epIndex = Number(params.epIndex ?? 0) || 0;
 
-  const navigate = useNavigate()
-  const sites = useApp((s) => s.sites)
-  const details = useApp((s) => s.details)
-  const loadDetail = useApp((s) => s.loadDetail)
-  const settings = useApp((s) => s.settings)
-  const notify = useApp((s) => s.notify)
-  const searchResults = useApp((s) => s.search.results)
-  const runSearch = useApp((s) => s.runSearch)
-  const recordHistory = useApp((s) => s.recordHistory)
-  const filterCommentary = settings?.filterCommentary ?? true
+  const navigate = useNavigate();
+  const sites = useApp((s) => s.sites);
+  const details = useApp((s) => s.details);
+  const loadDetail = useApp((s) => s.loadDetail);
+  const settings = useApp((s) => s.settings);
+  const notify = useApp((s) => s.notify);
+  const searchResults = useApp((s) => s.search.results);
+  const runSearch = useApp((s) => s.runSearch);
+  const recordHistory = useApp((s) => s.recordHistory);
+  const filterCommentary = settings?.filterCommentary ?? true;
+  const skipAds = settings?.skipAds ?? true;
 
-  const containerRef = useRef<HTMLDivElement>(null)
-  const artRef = useRef<Artplayer | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null);
+  const artRef = useRef<Artplayer | null>(null);
 
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [hint, setHint] = useState('')
-  const [finding, setFinding] = useState(false)
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [hint, setHint] = useState("");
+  const [finding, setFinding] = useState(false);
   /** 正在向解析接口换地址 */
-  const [resolving, setResolving] = useState(false)
+  const [resolving, setResolving] = useState(false);
   /** 这一次是靠哪条路换出的地址，或者为什么没换出来 */
-  const [resolveNote, setResolveNote] = useState('')
+  const [resolveNote, setResolveNote] = useState("");
+  /** 这一集被摘掉了几段插播广告 */
+  const [adsNote, setAdsNote] = useState("");
 
-  const detail = details[detailKey(siteKey, vodId)]
-  const site = sites.find((s) => s.key === siteKey)
-  const line = detail?.lines[lineIndex]
-  const episode = line?.episodes[epIndex]
+  const detail = details[detailKey(siteKey, vodId)];
+  const site = sites.find((s) => s.key === siteKey);
+  const line = detail?.lines[lineIndex];
+  const episode = line?.episodes[epIndex];
 
   const referer = useMemo(() => {
-    const api = site?.api ?? ''
-    if (!/^https?:\/\//i.test(api)) return undefined
+    const api = site?.api ?? "";
+    if (!/^https?:\/\//i.test(api)) return undefined;
     try {
-      return `${new URL(api).origin}/`
+      return `${new URL(api).origin}/`;
     } catch {
-      return undefined
+      return undefined;
     }
-  }, [site?.api])
+  }, [site?.api]);
 
   useEffect(() => {
-    let alive = true
-    setLoading(true)
-    setError('')
-    beginTask(`正在打开《${detail?.vod_name ?? '影片'}》播放页`)
+    let alive = true;
+    setLoading(true);
+    setError("");
+    beginTask(`正在打开《${detail?.vod_name ?? "影片"}》播放页`);
     loadDetail(siteKey, vodId)
       .then(() => {
         if (alive) {
-          setLoading(false)
-          endTask()
+          setLoading(false);
+          endTask();
         }
       })
       .catch((err: Error) => {
         if (alive) {
-          setError(err.message)
-          setLoading(false)
-          endTask()
+          setError(err.message);
+          setLoading(false);
+          endTask();
         }
-      })
+      });
     return () => {
-      alive = false
-      endTask()
-    }
-  }, [siteKey, vodId, loadDetail])
+      alive = false;
+      endTask();
+    };
+  }, [siteKey, vodId, loadDetail]);
 
   // 换集时重建播放器实例：Artplayer 的 url 不支持热切换 hls 流。
   //
@@ -86,26 +89,27 @@ export function Player(): JSX.Element {
   // https://play.xluuss.com/play/nelOoxJd 这种）。这种地址直接丢给 Artplayer 只会报错，
   // 所以先让主进程解析一遍：它通常自己读一遍那个页面就能拿到 m3u8，读不出来才问解析接口。
   useEffect(() => {
-    const el = containerRef.current
-    if (!el || !episode) return
-    el.innerHTML = ''
-    setHint('')
-    setError('')
-    setResolving(false)
-    setResolveNote('')
+    const el = containerRef.current;
+    if (!el || !episode) return;
+    el.innerHTML = "";
+    setHint("");
+    setError("");
+    setResolving(false);
+    setResolveNote("");
+    setAdsNote("");
 
-    let alive = true
-    let art: Artplayer | null = null
-    let lastSaved = 0
-    const raw = episode.url
+    let alive = true;
+    let art: Artplayer | null = null;
+    let lastSaved = 0;
+    const raw = episode.url;
 
     // 观看记录：进播放页就先记一条（position 0），之后由 timeupdate 定时刷新进度。
     // 用 5 秒节流，否则 timeupdate 每 250ms 触发一次会把 store 和磁盘写爆。
     const save = (force = false): void => {
-      if (!art) return
-      const now = Date.now()
-      if (!force && now - lastSaved < 5000) return
-      lastSaved = now
+      if (!art) return;
+      const now = Date.now();
+      if (!force && now - lastSaved < 5000) return;
+      lastSaved = now;
       void recordHistory({
         siteKey,
         siteName: site?.name ?? siteKey,
@@ -116,135 +120,171 @@ export function Player(): JSX.Element {
         epIndex,
         epName: episode.name,
         position: Math.floor(art.currentTime || 0),
-        duration: Number.isFinite(art.duration) ? Math.floor(art.duration) : 0
-      })
-    }
+        duration: Number.isFinite(art.duration) ? Math.floor(art.duration) : 0,
+      });
+    };
+
+    // 一集里可能有多条清单（主清单 + 子清单）各自带广告，累加后只提示一次
+    let adsGroups = 0;
+    let adsSeconds = 0;
+    const reportAds = (result: {
+      removedGroups: number;
+      removedSeconds: number;
+    }): void => {
+      if (!alive) return;
+      adsGroups += result.removedGroups;
+      adsSeconds += result.removedSeconds;
+      setAdsNote(
+        `已跳过 ${adsGroups} 段插播广告${
+          adsSeconds ? `，约 ${Math.max(1, Math.round(adsSeconds))} 秒` : ""
+        }`,
+      );
+    };
 
     const mount = (url: string): void => {
-      art = createArt(el, { url, referer, accent: settings?.accent })
-      artRef.current = art
-      art.on('video:error', () => {
-        setError('视频加载失败，可能是地址已失效、需要 Referer，或者需要解析接口。')
-      })
-      save(true)
-      art.on('video:timeupdate', () => save())
-      art.on('video:pause', () => save(true))
-      art.on('video:ended', () => save(true))
-    }
+      art = createArt(el, {
+        url,
+        referer,
+        accent: settings?.accent,
+        skipAds,
+        onAdsStripped: reportAds,
+      });
+      artRef.current = art;
+      art.on("video:error", () => {
+        setError(
+          "视频加载失败，可能是地址已失效、需要 Referer，或者需要解析接口。",
+        );
+      });
+      save(true);
+      art.on("video:timeupdate", () => save());
+      art.on("video:pause", () => save(true));
+      art.on("video:ended", () => save(true));
+    };
 
     const boot = async (): Promise<void> => {
       if (isDirectMedia(raw)) {
-        mount(raw)
-        return
+        mount(raw);
+        return;
       }
-      setResolving(true)
+      setResolving(true);
       try {
-        const r = await window.api.parse.resolve(raw)
-        if (!alive) return
+        const r = await window.api.parse.resolve(raw);
+        if (!alive) return;
         if (r.ok) {
           setResolveNote(
             r.direct
-              ? '这个地址本来就是直链'
-              : `「${r.parseName ?? '解析接口'}」换出了播放地址 · ${r.ms}ms`
-          )
-          mount(r.url)
+              ? "这个地址本来就是直链"
+              : `「${r.parseName ?? "解析接口"}」换出了播放地址 · ${r.ms}ms`,
+          );
+          mount(r.url);
         } else {
-          setResolveNote(r.error ?? '没能换出播放地址')
-          setError(`这条线路给的不是直链，也没能解析出播放地址：${r.error ?? ''}`)
+          setResolveNote(r.error ?? "没能换出播放地址");
+          setError(
+            `这条线路给的不是直链，也没能解析出播放地址：${r.error ?? ""}`,
+          );
         }
       } catch (err) {
-        if (alive) setError((err as Error).message)
+        if (alive) setError((err as Error).message);
       } finally {
-        if (alive) setResolving(false)
+        if (alive) setResolving(false);
       }
-    }
-    void boot()
+    };
+    void boot();
 
     return () => {
-      alive = false
-      artRef.current = null
-      art?.destroy(false)
-    }
+      alive = false;
+      artRef.current = null;
+      art?.destroy(false);
+    };
     // 依赖只留 url / referer / accent：把 detail 的字段放进依赖会让详情加载完成后
     // 重建播放器实例，正在播的流会被打断。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episode?.url, referer, settings?.accent])
+  }, [episode?.url, referer, settings?.accent, skipAds]);
 
   const openExternal = useCallback(async (): Promise<void> => {
-    if (!episode) return
+    if (!episode) return;
     try {
       const result = await window.api.player.open(
         episode.url,
-        `${detail?.vod_name ?? ''} ${episode.name}`.trim()
-      )
-      notify(`已交给外部播放器：${result.player.split(/[\\/]/).pop()}`, 'success')
+        `${detail?.vod_name ?? ""} ${episode.name}`.trim(),
+      );
+      notify(
+        `已交给外部播放器：${result.player.split(/[\\/]/).pop()}`,
+        "success",
+      );
     } catch (err) {
-      notify((err as Error).message, 'danger')
+      notify((err as Error).message, "danger");
     }
-  }, [episode, detail?.vod_name, notify])
+  }, [episode, detail?.vod_name, notify]);
 
   /** 把地址丢给系统默认浏览器 / 下载器 */
   const openInBrowser = useCallback(async (): Promise<void> => {
-    if (!episode) return
+    if (!episode) return;
     try {
-      await window.api.openExternal(episode.url)
-      notify('已用系统默认浏览器打开这个地址', 'success')
+      await window.api.openExternal(episode.url);
+      notify("已用系统默认浏览器打开这个地址", "success");
     } catch (err) {
-      notify((err as Error).message, 'danger')
+      notify((err as Error).message, "danger");
     }
-  }, [episode, notify])
+  }, [episode, notify]);
 
   /**
    * 同一部影片的全部片源，用来在播放页直接换源。
    * 当前这条永远排第一个（即使它没出现在搜索结果里）。
    */
   const sources = useMemo(() => {
-    if (!detail) return []
-    const siteNames = new Map(sites.map((s) => [s.key, s.name]))
+    if (!detail) return [];
+    const siteNames = new Map(sites.map((s) => [s.key, s.name]));
     return findSourceGroup(
       searchResults,
       { siteKey, vodId, vodName: detail.vod_name },
       siteNames,
-      filterCommentary
-    )
-  }, [searchResults, detail, siteKey, vodId, sites, filterCommentary])
+      filterCommentary,
+    );
+  }, [searchResults, detail, siteKey, vodId, sites, filterCommentary]);
 
   /** 直接打开播放页（没走过搜索）时，按片名现搜一次来找其它片源 */
   const findSources = useCallback(async (): Promise<void> => {
-    if (!detail?.vod_name) return
-    setFinding(true)
+    if (!detail?.vod_name) return;
+    setFinding(true);
     try {
-      await runSearch(detail.vod_name)
+      await runSearch(detail.vod_name);
     } finally {
-      setFinding(false)
+      setFinding(false);
     }
-  }, [detail?.vod_name, runSearch])
+  }, [detail?.vod_name, runSearch]);
 
   // 从别的片源切过来时链接只带 /0/0，而第 0 条线路常常是网页分享页。
   // 只在「第 0 线路 + 第 0 集 + 当前地址不是直链」时自动纠一次，
   // 用户自己选的线路不会被改掉。
-  const autoFixed = useRef('')
+  const autoFixed = useRef("");
   useEffect(() => {
-    if (!detail || lineIndex !== 0 || epIndex !== 0) return
-    const key = detailKey(siteKey, vodId)
-    if (autoFixed.current === key) return
-    if (isDirectMedia(detail.lines[0]?.episodes[0]?.url ?? '')) return
-    const better = pickPlayableLine(detail.lines)
-    if (better === 0) return
-    autoFixed.current = key
-    navigate(`/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${better}/0`, {
-      replace: true
-    })
-  }, [detail, lineIndex, epIndex, siteKey, vodId, navigate])
+    if (!detail || lineIndex !== 0 || epIndex !== 0) return;
+    const key = detailKey(siteKey, vodId);
+    if (autoFixed.current === key) return;
+    if (isDirectMedia(detail.lines[0]?.episodes[0]?.url ?? "")) return;
+    const better = pickPlayableLine(detail.lines);
+    if (better === 0) return;
+    autoFixed.current = key;
+    navigate(
+      `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${better}/0`,
+      {
+        replace: true,
+      },
+    );
+  }, [detail, lineIndex, epIndex, siteKey, vodId, navigate]);
 
   // 当前线路放不了、但另一条线路看起来是直链时，给一个一键切换的入口。
   // 这个 useMemo 必须在下面任何提前 return 之前，否则会打乱 hooks 顺序。
-  const direct = isDirectMedia(episode?.url ?? '')
+  const direct = isDirectMedia(episode?.url ?? "");
   const betterLine = useMemo(() => {
-    if (direct || !detail) return -1
-    const i = pickPlayableLine(detail.lines)
-    return i !== lineIndex && isDirectMedia(detail.lines[i]?.episodes[0]?.url ?? '') ? i : -1
-  }, [direct, detail, lineIndex])
+    if (direct || !detail) return -1;
+    const i = pickPlayableLine(detail.lines);
+    return i !== lineIndex &&
+      isDirectMedia(detail.lines[i]?.episodes[0]?.url ?? "")
+      ? i
+      : -1;
+  }, [direct, detail, lineIndex]);
 
   if (loading && !detail) {
     return (
@@ -254,7 +294,7 @@ export function Player(): JSX.Element {
           正在准备播放…
         </div>
       </div>
-    )
+    );
   }
 
   if (error && !detail) {
@@ -271,7 +311,7 @@ export function Player(): JSX.Element {
           }
         />
       </div>
-    )
+    );
   }
 
   if (!detail || !episode) {
@@ -291,22 +331,26 @@ export function Player(): JSX.Element {
           }
         />
       </div>
-    )
+    );
   }
 
-  const episodes = line?.episodes ?? []
-  const prev = epIndex > 0 ? epIndex - 1 : -1
-  const next = epIndex < episodes.length - 1 ? epIndex + 1 : -1
+  const episodes = line?.episodes ?? [];
+  const prev = epIndex > 0 ? epIndex - 1 : -1;
+  const next = epIndex < episodes.length - 1 ? epIndex + 1 : -1;
   const goTo = (index: number): void => {
     navigate(
-      `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${index}`
-    )
-  }
+      `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${index}`,
+    );
+  };
 
   return (
     <div className="page page-player">
       <div className="detail-head">
-        <button type="button" className="btn btn-sm" onClick={() => navigate(-1)}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => navigate(-1)}
+        >
           <Icon name="chevron-left" size={14} /> 返回
         </button>
         <span className="detail-title-inline" title={detail.vod_name}>
@@ -328,6 +372,13 @@ export function Player(): JSX.Element {
               </div>
             ) : null}
           </div>
+
+          {adsNote ? (
+            <div className="player-note player-note-ads">
+              <Icon name="check" size={13} />
+              {adsNote}
+            </div>
+          ) : null}
 
           {!resolving && resolveNote ? (
             <div className="player-note">
@@ -355,8 +406,8 @@ export function Player(): JSX.Element {
             </button>
             <span className="grow" />
             <ExternalPlayerButton
-              url={episode?.url ?? ''}
-              title={`${detail?.vod_name ?? ''} ${episode?.name ?? ''}`.trim()}
+              url={episode?.url ?? ""}
+              title={`${detail?.vod_name ?? ""} ${episode?.name ?? ""}`.trim()}
               onDone={(message) => setHint(message)}
               history={{
                 siteKey,
@@ -366,7 +417,7 @@ export function Player(): JSX.Element {
                 pic: detail.vod_pic,
                 lineIndex,
                 epIndex,
-                epName: episode.name
+                epName: episode.name,
               }}
             />
             <button
@@ -374,9 +425,9 @@ export function Player(): JSX.Element {
               className="btn btn-sm"
               onClick={() => {
                 void navigator.clipboard.writeText(episode.url).then(
-                  () => setHint('地址已复制到剪贴板'),
-                  () => setHint('复制失败，可以手动选中下面的地址')
-                )
+                  () => setHint("地址已复制到剪贴板"),
+                  () => setHint("复制失败，可以手动选中下面的地址"),
+                );
               }}
             >
               <Icon name="link" size={13} /> 复制地址
@@ -410,12 +461,15 @@ export function Player(): JSX.Element {
               浏览器打开
             </span>
           </button>
-
         </div>
 
         <aside className="player-side">
           <div className="player-side-head">
-            <Poster src={detail.vod_pic} name={detail.vod_name} className="poster-side" />
+            <Poster
+              src={detail.vod_pic}
+              name={detail.vod_name}
+              className="poster-side"
+            />
             <div>
               <div className="player-side-title">{detail.vod_name}</div>
               <div className="text-3 fs-12">{line?.name}</div>
@@ -435,10 +489,11 @@ export function Player(): JSX.Element {
             {sources.length > 1 ? (
               <div className="source-chips">
                 {sources.map((v) => {
-                  const active = v.siteKey === siteKey && v.vod_id === vodId
-                  const title = v.vod_name && v.vod_name !== detail.vod_name
-                    ? `${v.siteName}（该源片名：${v.vod_name}）`
-                    : v.siteName
+                  const active = v.siteKey === siteKey && v.vod_id === vodId;
+                  const title =
+                    v.vod_name && v.vod_name !== detail.vod_name
+                      ? `${v.siteName}（该源片名：${v.vod_name}）`
+                      : v.siteName;
                   return active ? (
                     <span
                       key={`${v.siteKey}/${v.vod_id}`}
@@ -457,7 +512,7 @@ export function Player(): JSX.Element {
                     >
                       {v.siteName}
                     </Link>
-                  )
+                  );
                 })}
               </div>
             ) : (
@@ -469,7 +524,12 @@ export function Player(): JSX.Element {
                   disabled={finding}
                   onClick={() => void findSources()}
                 >
-                  {finding ? <span className="spin" /> : <Icon name="search" size={13} />} 找其它片源
+                  {finding ? (
+                    <span className="spin" />
+                  ) : (
+                    <Icon name="search" size={13} />
+                  )}{" "}
+                  找其它片源
                 </button>
               </div>
             )}
@@ -480,7 +540,7 @@ export function Player(): JSX.Element {
               <button
                 key={`${ep.index}-${ep.url}`}
                 type="button"
-                className={`episode episode-sm ${ep.index === epIndex ? 'active' : ''}`}
+                className={`episode episode-sm ${ep.index === epIndex ? "active" : ""}`}
                 onClick={() => goTo(ep.index)}
                 title={ep.name}
               >
@@ -491,5 +551,5 @@ export function Player(): JSX.Element {
         </aside>
       </div>
     </div>
-  )
+  );
 }

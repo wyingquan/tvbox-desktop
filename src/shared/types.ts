@@ -366,6 +366,8 @@ export interface AppSettings {
   sidebarCollapsed: boolean
   /** 搜索结果里隐藏「解说 / 速看 / 混剪」这类二创内容 */
   filterCommentary: boolean
+  /** 播放时过滤 m3u8 清单里插播的广告段（博彩 / 引流短片） */
+  skipAds: boolean
   externalPlayer: ExternalPlayerConfig
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */

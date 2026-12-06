@@ -676,6 +676,21 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             </div>
             <div className="field-hint">采集站常把「XX解说」「一口气看完」和正片放一起，默认挡掉</div>
           </div>
+          <div className="field" style={{ flex: '1 1 260px' }}>
+            <label>播放时过滤插播广告</label>
+            <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
+              <Switch
+                checked={draft.skipAds}
+                onChange={(next) => setDraft({ ...draft, skipAds: next })}
+              />
+              <span className="fs-13 text-2">
+                {draft.skipAds ? '自动跳过博彩 / 引流广告' : '原样播放'}
+              </span>
+            </div>
+            <div className="field-hint">
+              不少片源会把十几秒的博彩广告切成独立一段塞进正片中间，这里按清单整段摘掉；直播不受影响
+            </div>
+          </div>
         </div>
 
         <div className="field" style={{ marginTop: 8 }}>
