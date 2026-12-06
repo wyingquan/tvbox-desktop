@@ -300,7 +300,7 @@ export function Mature(): JSX.Element {
           <div className="empty">
             <span className="spin" />
             <div className="empty-title">正在从豆瓣拉扩展片单</div>
-            <div className="empty-sub">五个题材各取几页，第一次大概要二十秒，之后走缓存</div>
+            <div className="empty-sub">五个题材各取几页，第一次大概要一分钟，之后走缓存</div>
           </div>
         ) : autoError ? (
           <div className="empty">
