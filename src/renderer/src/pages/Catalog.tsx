@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { CatalogClass, CatalogPage } from '@shared/types'
 import { Icon } from '../components/icons'
+import { endTask, updateTask } from '@/store/activity'
 import { Poster } from '../components/Poster'
 import { useApp } from '../store/useApp'
 import { readList, writeList } from '../hooks/useListCache'
+import { beginRefresh, endRefresh } from '../hooks/refreshBus'
 import { useWatchedTitles } from '../hooks/useWatched'
 
 /** 年份从小到大排，'' 表示全部 */
@@ -33,31 +35,38 @@ export function Catalog(): JSX.Element {
   }, [])
 
   const load = useCallback(
-    async (force: boolean): Promise<void> => {
+    async (force: boolean, silent = false): Promise<void> => {
+      if (silent) beginRefresh()
       const id = ++reqId.current
       const cacheKey = `catalog:${typeId}|${year || 'all'}|${page}`
       const cached = readList<CatalogPage>(cacheKey)
       if (cached && !force) setData(cached)
       setLoading(!cached)
       setError('')
+      if (!cached) updateTask(`正在取资源库片单（第 ${page} 页）`)
       try {
         const next = await window.api.catalog.get({ typeId, year, page, force })
         if (id !== reqId.current) return
         setData(next)
         writeList(cacheKey, next)
-        if (force) notify('资源库已刷新', 'success')
+        if (force && !silent) notify('资源库已刷新', 'success')
       } catch (err) {
         if (id !== reqId.current) return
-        setError((err as Error).message)
+        // 静默刷新失败就继续用缓存，别打断浏览；真没内容时才把错误亮出来
+        if (!silent) setError((err as Error).message)
       } finally {
-        if (id === reqId.current) setLoading(false)
+        if (silent) endRefresh()
+        if (id === reqId.current) {
+          setLoading(false)
+          endTask()
+        }
       }
     },
     [typeId, year, page, notify]
   )
 
   useEffect(() => {
-    void load(false)
+    void load(true, true)
   }, [load])
 
   const isWatched = useWatchedTitles()

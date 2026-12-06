@@ -353,11 +353,51 @@
 .settings-grid {
   display: grid;
   gap: var(--gap-l);
+  min-width: 0;
+}
+
+/* 网格子项默认 min-width:auto，里面的长缓存名 / 不换行 meta 会把整页撑出横向滚动 */
+.settings-grid > .section {
+  min-width: 0;
 }
 
 /* 设置页各小节自带外边距，首节不需要额外留白 */
 .settings-grid > .section:first-child {
   margin-top: 0;
+}
+
+/* 设置页默认收起：只留标题行，点标题展开 */
+.settings-grid > .section > .section-head {
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  padding-right: 20px;
+  margin-bottom: var(--gap);
+}
+
+.settings-grid > .section:not(.is-open) > .section-head {
+  margin-bottom: 0;
+}
+
+.settings-grid > .section:not(.is-open) > *:not(.section-head) {
+  display: none !important;
+}
+
+.settings-grid > .section > .section-head::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--text-3);
+  border-bottom: 1.5px solid var(--text-3);
+  transform: translateY(-70%) rotate(45deg);
+  transition: transform 0.15s ease;
+}
+
+.settings-grid > .section:not(.is-open) > .section-head::after {
+  transform: translateY(-30%) rotate(-45deg);
 }
 
 .form-row {
@@ -765,6 +805,24 @@
   font-weight: 600;
   color: var(--text-4);
   user-select: none;
+}
+
+/* 主进程正在把图写进 cache.db 时的过渡块，避免格子先空一下再跳图 */
+.poster-skeleton {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(100deg, var(--bg-3) 30%, var(--bg-2) 50%, var(--bg-3) 70%);
+  background-size: 200% 100%;
+  animation: poster-shimmer 1.2s linear infinite;
+}
+
+@keyframes poster-shimmer {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
 }
 
 .vod-card {
@@ -2982,4 +3040,262 @@
   font-size: 12px;
   color: var(--accent);
   cursor: pointer;
+}
+
+
+/* 设置页 · 缓存数据面板 */
+.cache-table {
+  margin-top: 12px;
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+
+/* 表头和数据行用同一套网格，列宽一致才能对齐 */
+.cache-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px 104px 88px 64px;
+  align-items: center;
+  column-gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  min-width: 0;
+}
+
+.cache-row:last-child {
+  border-bottom: 0;
+}
+
+.cache-row:hover:not(.cache-row-head) {
+  background: var(--bg-2);
+}
+
+.cache-row-head {
+  background: var(--bg-3);
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.cache-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.cache-name > .cache-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cache-op {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 列头单元格：里面是排序按钮 + 右边缘的拖拽手柄 */
+.cache-head-cell {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.cache-head-cell .cache-th {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cache-resizer {
+  position: absolute;
+  top: -8px;
+  bottom: -8px;
+  right: -7px;
+  width: 11px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.cache-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  background: var(--border);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.cache-resizer:hover::after {
+  opacity: 1;
+  background: var(--accent);
+}
+
+/* 列头可点，点了按该列排序 */
+.cache-th {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cache-th.cache-name {
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.cache-th.cache-col-size,
+.cache-th.cache-col-time,
+.cache-th.cache-col-type {
+  justify-content: flex-end;
+}
+
+.cache-th:hover,
+.cache-th.is-active {
+  color: var(--text-1);
+}
+
+.cache-sort {
+  font-style: normal;
+  font-size: 10px;
+  opacity: 0.45;
+}
+
+.cache-th.is-active .cache-sort {
+  opacity: 1;
+}
+
+/* 大小右对齐、时间类型右对齐，跟列头同一侧 */
+.cache-col-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cache-col-time {
+  text-align: right;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cache-col-type {
+  text-align: right;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cache-key {
+  font-size: 11px;
+  font-style: normal;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cache-empty {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+/* 缓存上限 / 占用条 */
+.cache-quota {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-2);
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  row-gap: 8px;
+}
+
+.cache-bar {
+  position: relative;
+  flex: 1 1 60px;
+  min-width: 48px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-4);
+  overflow: hidden;
+}
+
+.cache-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.cache-bar-fill.is-warn {
+  background: #e0a33a;
+}
+
+.cache-bar-fill.is-full {
+  background: var(--danger, #d9534f);
+}
+
+.cache-range {
+  flex: 0 0 110px;
+  height: 4px;
+  appearance: none;
+  border-radius: 999px;
+  background: var(--border);
+  outline: none;
+  cursor: pointer;
+  margin: 0;
+}
+
+.cache-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  cursor: grab;
+}
+
+.cache-limit-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+}
+
+.cache-limit-input input {
+  width: 62px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--text-1);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }

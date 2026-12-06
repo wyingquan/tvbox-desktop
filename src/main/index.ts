@@ -20,6 +20,26 @@ import { getDoubanPage, onDoubanDataUpdate } from './services/douban'
 import { getVerycdAll, getVerycdPage, onVerycdDataUpdate } from './services/verycd'
 import { getActorTopic, onActorDataUpdate } from './services/actors'
 import { getBiliPage } from './services/bili'
+import { getMatureAuto } from './services/matureAuto'
+import { addBiliVideo, getBiliVideoPlay, listBiliVideos, removeBiliVideo } from './services/biliVideo'
+import { getNostalgiaPosters } from './services/nostalgiaPoster'
+import { imageCacheStats, imageDataUrl } from './services/imageStore'
+import {
+  cacheClear,
+  cacheClearAll,
+  cacheEnforce,
+  cacheOverview,
+  cacheSetLimit,
+  cacheReveal
+} from './services/cacheAdmin'
+import {
+  listCacheAll,
+  listCacheClear,
+  listCacheSet,
+  listCacheStats,
+  prefsAll,
+  prefsSet
+} from './services/listCache'
 import { aiFind } from './services/aiFind'
 import { getCatalogClasses, getCatalogPage } from './services/catalog'
 import { addBlocked, clearBlocked, listBlocked, removeBlocked } from './services/blocklist'
@@ -36,7 +56,7 @@ import {
   toggleFavorite
 } from './services/library'
 import { ensureReachableProxy } from './services/proxy'
-import { detectPlayers, openInPlayer } from './services/player'
+import { detectPlayers, openInPlayer, probePlayable } from './services/player'
 import {
   addParse,
   listParses,
@@ -59,7 +79,9 @@ import {
   syncSource,
   updateSource
 } from './services/sources'
-import { flushStore } from './services/store'
+import { flushActivityClock, setActivity, startActivityClock, statusSnapshot } from './services/activity'
+import { enforceCacheLimit } from './services/cacheQuota'
+import { flushStore, hydrateLegacy } from './services/store'
 
 // ── 数据目录 ─────────────────────────────────────────────────────────────
 // Windows：跟着程序走（便携形态），开发时是项目根下的 data/，打包后是 exe 同级的 data/。
@@ -329,6 +351,38 @@ function registerIpc(): void {
   ipcMain.handle(IPC.libraryRemoveHistory, (_e, key: string) => removeHistoryGroup(key))
   ipcMain.handle(IPC.libraryClearHistory, () => clearHistory())
 
+  ipcMain.handle(IPC.cacheOverview, () => cacheOverview())
+  ipcMain.handle(IPC.cacheClear, (_e, scope: 'kv' | 'img' | 'list_cache', key: string) =>
+    cacheClear(scope, key)
+  )
+  ipcMain.handle(IPC.cacheClearAll, () => cacheClearAll())
+  ipcMain.handle(IPC.cacheReveal, () => cacheReveal())
+  ipcMain.handle(IPC.cacheSetLimit, (_e, bytes: number) => cacheSetLimit(bytes))
+  ipcMain.handle(IPC.cacheEnforce, () => cacheEnforce())
+  ipcMain.handle(IPC.statusGet, () => statusSnapshot())
+  ipcMain.handle(IPC.statusActivity, (_e, text: string) => setActivity(text))
+
+  ipcMain.handle(IPC.listCacheAll, () => listCacheAll())
+  ipcMain.handle(IPC.listCacheSet, (_e, key: string, data: unknown, at?: number) =>
+    listCacheSet(key, data, at)
+  )
+  ipcMain.handle(IPC.listCacheClear, () => listCacheClear())
+  ipcMain.handle(IPC.listCacheStats, () => listCacheStats())
+  ipcMain.handle(IPC.prefsAll, () => prefsAll())
+  ipcMain.handle(IPC.prefsSet, (_e, patch: Record<string, unknown>) => prefsSet(patch))
+
+  ipcMain.handle(IPC.imageData, (_e, url: string) => imageDataUrl(url))
+  ipcMain.handle(IPC.imageStats, () => imageCacheStats())
+
+  ipcMain.handle(IPC.nostalgiaPosters, (_e, names: never[], force?: boolean) =>
+    getNostalgiaPosters(names, Boolean(force))
+  )
+
+  ipcMain.handle(IPC.biliVideoList, () => listBiliVideos())
+  ipcMain.handle(IPC.biliVideoAdd, (_e, input: string) => addBiliVideo(input))
+  ipcMain.handle(IPC.biliVideoRemove, (_e, bvid: string) => removeBiliVideo(bvid))
+  ipcMain.handle(IPC.biliVideoPlay, (_e, bvid: string) => getBiliVideoPlay(bvid))
+
   ipcMain.handle(IPC.playerDetect, () => detectPlayers())
   ipcMain.handle(
     IPC.detailSpeeds,
@@ -337,6 +391,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.playerOpen, (_e, url: string, title: string, playerPath?: string) =>
     openInPlayer(url, title, playerPath)
   )
+  ipcMain.handle(IPC.playerProbe, (_e, url: string) => probePlayable(url))
 
   ipcMain.handle(IPC.parseList, () => listParses())
   ipcMain.handle(
@@ -380,6 +435,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.blocklistAdd, (_e, input: { name?: string; pic?: string }) => addBlocked(input))
   ipcMain.handle(IPC.blocklistRemove, (_e, key: string) => removeBlocked(key))
   ipcMain.handle(IPC.blocklistClear, () => clearBlocked())
+  ipcMain.handle(IPC.matureAuto, (_e, force?: boolean) => getMatureAuto(force === true))
   ipcMain.handle(IPC.actorsGet, (_e, force?: boolean) => getActorTopic(force))
   onActorDataUpdate((topic) => {
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.actorsUpdated, topic)
@@ -419,6 +475,18 @@ void app.whenReady().then(async () => {
   // 海报和视频全黑，而主进程的 Node fetch 不读系统代理所以看起来一切正常。
   await ensureReachableProxy()
 
+  // 老版本的 xxx.json 缓存一次性搬进 cache.db（SQLite），之后只认数据库
+  await hydrateLegacy()
+
+  // 启动时按用户设的上限整理一次（上次退出前可能已经超了）
+  startActivityClock()
+
+  try {
+    enforceCacheLimit()
+  } catch (err) {
+    console.error('[main] 启动缓存整理失败', err)
+  }
+
   // 房间号频道（huya:// / douyin://）换出来的 m3u8 带防盗链，
   // 而 hls.js 没法自己设 Referer（forbidden header，会被静默忽略），只能在会话层补。
   session.defaultSession.webRequest.onBeforeSendHeaders(
@@ -447,5 +515,6 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  flushActivityClock()
   void flushStore()
 })

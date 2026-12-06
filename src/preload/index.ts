@@ -12,8 +12,11 @@ import type {
   CategoryPage,
   CategoryPageUpdate,
   BrowseProgress,
+  MatureAutoResult,
   ConfigSource,
   BiliPage,
+  BiliVideoItem,
+  BiliVideoPlay,
   BlockItem,
   AiFindResult,
   CatalogClass,
@@ -29,6 +32,7 @@ import type {
   LiveResolved,
   LiveHealth,
   PlayerInfo,
+  ProbeResult,
   ParseInfo,
   ParseResult,
   ParseTestResult,
@@ -203,10 +207,84 @@ const api = {
     clear: (): Promise<void> => ipcRenderer.invoke(IPC.blocklistClear)
   },
 
+  nostalgia: {
+    /** 80 后专题的海报，按片名批量去豆瓣取封面（主进程有 30 天缓存） */
+    posters: (
+      names: Array<string | { name: string; year?: number; kind?: 'anime' | 'film'; query?: string }>,
+      force = false
+    ): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(IPC.nostalgiaPosters, names, force)
+  },
+
+  listCache: {
+    /** 列表页缓存：一次全量取回（启动时铺一次） */
+    all: (): Promise<Record<string, { at: number; data: unknown }>> =>
+      ipcRenderer.invoke(IPC.listCacheAll),
+    set: (key: string, data: unknown, at?: number): Promise<void> =>
+      ipcRenderer.invoke(IPC.listCacheSet, key, data, at),
+    clear: (): Promise<void> => ipcRenderer.invoke(IPC.listCacheClear),
+    stats: (): Promise<{ rows: number; bytes: number }> => ipcRenderer.invoke(IPC.listCacheStats)
+  },
+
+  cache: {
+    /** 缓存面板：kv / img / list_cache 三块的占用明细 */
+    overview: (): Promise<{
+      dbPath: string
+      dbBytes: number
+      rows: Array<{ scope: 'kv' | 'img' | 'list_cache'; key: string; bytes: number; at: number }>
+      total: { rows: number; bytes: number }
+      limit: number
+      usage: { kv: number; img: number; list: number; total: number }
+    }> => ipcRenderer.invoke(IPC.cacheOverview),
+    clear: (scope: 'kv' | 'img' | 'list_cache', key: string): Promise<unknown> =>
+      ipcRenderer.invoke(IPC.cacheClear, scope, key),
+    clearAll: (): Promise<unknown> => ipcRenderer.invoke(IPC.cacheClearAll),
+    reveal: (): Promise<void> => ipcRenderer.invoke(IPC.cacheReveal),
+    /** 设置缓存体积上限（字节，0 = 不限），会立刻裁一次 */
+    setLimit: (bytes: number): Promise<unknown> => ipcRenderer.invoke(IPC.cacheSetLimit, bytes),
+    /** 立即按上限整理：只清最旧的图片与列表快照 */
+    enforce: (): Promise<unknown> => ipcRenderer.invoke(IPC.cacheEnforce)
+  },
+
+  status: {
+    /** 底部状态栏：看过 / 加黑 / 缓存占用 / 今日时长 / 当前在干什么 */
+    get: (): Promise<{
+      watched: number
+      blocked: number
+      cacheBytes: number
+      todaySeconds: number
+      activity: string
+    }> => ipcRenderer.invoke(IPC.statusGet),
+    /** 上报当前界面在干什么 */
+    activity: (text: string): Promise<void> => ipcRenderer.invoke(IPC.statusActivity, text)
+  },
+
+  prefs: {
+    all: (): Promise<Record<string, unknown>> => ipcRenderer.invoke(IPC.prefsAll),
+    set: (patch: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      ipcRenderer.invoke(IPC.prefsSet, patch)
+  },
+
+  image: {
+    /** 海报 / 封面：主进程拉取并缓存进 SQLite，返回 data URL（失败给空串） */
+    data: (url: string): Promise<string> => ipcRenderer.invoke(IPC.imageData, url),
+    stats: (): Promise<{ rows: number; bytes: number }> => ipcRenderer.invoke(IPC.imageStats)
+  },
+
+  mature: {
+    /** 成人空间扩展片单：按题材标签从豆瓣聚合，force=true 跳过缓存 */
+    auto: (force = false): Promise<MatureAutoResult> => ipcRenderer.invoke(IPC.matureAuto, force)
+  },
+
   bili: {
     /** B站导航：zone 见主进程 BILI_ZONES；pgcIndex 分区支持 page / order 翻页与排序 */
     get: (zone: string, page = 1, order = 3, force = false): Promise<BiliPage> =>
-      ipcRenderer.invoke(IPC.biliGet, zone, page, order, force)
+      ipcRenderer.invoke(IPC.biliGet, zone, page, order, force),
+    /** 自己粘 BV 号收进来的单个视频 */
+    videos: (): Promise<BiliVideoItem[]> => ipcRenderer.invoke(IPC.biliVideoList),
+    addVideo: (input: string): Promise<BiliVideoItem> => ipcRenderer.invoke(IPC.biliVideoAdd, input),
+    removeVideo: (bvid: string): Promise<void> => ipcRenderer.invoke(IPC.biliVideoRemove, bvid),
+    videoUrl: (bvid: string): Promise<BiliVideoPlay> => ipcRenderer.invoke(IPC.biliVideoPlay, bvid)
   },
 
   catalog: {
@@ -271,7 +349,8 @@ const api = {
   player: {
     detect: (): Promise<PlayerInfo[]> => ipcRenderer.invoke(IPC.playerDetect),
     open: (url: string, title: string, playerPath?: string): Promise<{ player: string; args: string[] }> =>
-      ipcRenderer.invoke(IPC.playerOpen, url, title, playerPath)
+      ipcRenderer.invoke(IPC.playerOpen, url, title, playerPath),
+    probe: (url: string): Promise<ProbeResult> => ipcRenderer.invoke(IPC.playerProbe, url)
   },
 
   parse: {

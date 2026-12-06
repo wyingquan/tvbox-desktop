@@ -96,7 +96,7 @@ export function AiFind(): JSX.Element {
       {loading ? (
         <div className="empty">
           <span className="spin" />
-          <div className="empty-sub">AI 在想是哪几部片子，然后再去各站找源，通常 10–30 秒…</div>
+          <div className="empty-sub">AI 在想是哪几部片子，再去各站找源，通常 20–45 秒…</div>
         </div>
       ) : null}
 

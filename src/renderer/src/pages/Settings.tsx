@@ -1,12 +1,44 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
 import { useApp } from '@/store/useApp'
 import { Switch } from '@/components/Switch'
+import { CachePanel } from '@/components/CachePanel'
 import { Icon } from '@/components/icons'
 import { relativeTime } from '@/utils/format'
 
 export function Settings(): JSX.Element {
+  // 设置页默认全部收起：点小节标题展开，展开状态只在本页生命周期内有效
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [openKeys, setOpenKeys] = useState<string[]>([])
+
+  useEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+    const onClick = (e: MouseEvent): void => {
+      const target = e.target as HTMLElement
+      if (target.closest('a, button, input, select, textarea')) return
+      const head = target.closest('.section-head')
+      if (!head) return
+      const section = head.closest('.section') as HTMLElement | null
+      if (!section || section.parentElement !== grid) return
+      const title = section.querySelector('.section-title')?.textContent?.trim() ?? ''
+      if (!title) return
+      setOpenKeys((keys) => (keys.includes(title) ? keys.filter((k) => k !== title) : [...keys, title]))
+    }
+    grid.addEventListener('click', onClick)
+    return () => grid.removeEventListener('click', onClick)
+  }, [])
+
+  useEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+    grid.querySelectorAll(':scope > .section').forEach((node) => {
+      const title = node.querySelector('.section-title')?.textContent?.trim() ?? ''
+      node.classList.toggle('is-open', openKeys.includes(title))
+    })
+  }, [openKeys])
+
   const sources = useApp((s) => s.sources)
   const settings = useApp((s) => s.settings)
   const info = useApp((s) => s.info)
@@ -89,7 +121,7 @@ export function Settings(): JSX.Element {
         </div>
       </div>
 
-      <div className="settings-grid">
+      <div className="settings-grid" ref={gridRef}>
         <section className="section">
           <div className="section-head">
             <div className="section-title">配置源</div>
@@ -261,6 +293,7 @@ export function Settings(): JSX.Element {
         <ParseSettingsSection />
         {settings ? <GeneralSettings settings={settings} onPatch={updateSettings} /> : null}
         {settings ? <AiSettingsSection settings={settings} onPatch={updateSettings} /> : null}
+        <CachePanel />
 
         <section className="section">
           <div className="section-head">

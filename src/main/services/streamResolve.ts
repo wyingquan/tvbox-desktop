@@ -81,6 +81,14 @@ async function probePlaylist(
  */
 const REFERER_RULES: Array<{ re: RegExp; referer: string; origin: string }> = [
   { re: /huya\.com/i, referer: 'https://www.huya.com/', origin: 'https://www.huya.com' },
+  // 图床：豆瓣 / B站 / TVB / 新浪 都做了防盗链，浏览器发 img 请求不带来源会被 418/403，
+  // 海报墙就会掉成占位字。这些只补 Referer，不补 Origin（补了反而可能被判跨域）。
+  { re: /doubanio\.com/i, referer: 'https://movie.douban.com/', origin: '' },
+  { re: /hdslb\.com/i, referer: 'https://www.bilibili.com/', origin: '' },
+  // B站视频直链（upos-*.bilivideo.com）不带 Referer 会 403
+  { re: /bilivideo\.(com|cn)/i, referer: 'https://www.bilibili.com/', origin: '' },
+  { re: /tvb\.com/i, referer: 'https://www.tvb.com/', origin: '' },
+  { re: /sinaimg\.cn/i, referer: 'https://www.sina.com.cn/', origin: '' },
   {
     re: /(douyin|douyincdn|bytefcdn|volccdn|pstatp|ixigua|bytedance|byteimg|snssdk)\.com/i,
     referer: 'https://live.douyin.com/',
@@ -93,7 +101,7 @@ export function headersFor(url: string): Record<string, string> | null {
   const rule = REFERER_RULES.find((r) => r.re.test(url))
   if (!rule) return null
   const headers: Record<string, string> = { Referer: rule.referer }
-  if (url.startsWith('https:')) headers.Origin = rule.origin
+  if (url.startsWith('https:') && rule.origin) headers.Origin = rule.origin
   return headers
 }
 

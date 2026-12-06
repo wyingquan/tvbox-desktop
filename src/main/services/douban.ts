@@ -273,6 +273,33 @@ async function fillCovers(page: DoubanPage): Promise<void> {
   onUpdate?.(page)
 }
 
+/**
+ * 按一组豆瓣标签取列表（多标签是与关系），给「成人空间」这类按题材聚合的专题用。
+ * 和主流程共用 bid、节流与限流重试，避免两处各写一套被豆瓣当成爬虫。
+ */
+export async function fetchSubjectsByTags(
+  tags: string[],
+  start = 0,
+  limit = PAGE_SIZE
+): Promise<DoubanItem[]> {
+  const url =
+    'https://movie.douban.com/j/new_search_subjects?sort=S&range=0,10&tags=' +
+    encodeURIComponent(tags.join(',')) +
+    `&start=${start}`
+  await throttle()
+  let list = await requestList(url)
+  if (!list.length) {
+    bid = randomBid()
+    await new Promise((r) => setTimeout(r, 1400))
+    await throttle()
+    list = await requestList(url)
+  }
+  return list
+    .map(normalize)
+    .filter((item) => item.title)
+    .slice(0, limit)
+}
+
 export async function getDoubanPage(query: DoubanQuery, force = false): Promise<DoubanPage> {
   await hydrate()
   const key = keyOf(query)

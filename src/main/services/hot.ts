@@ -386,12 +386,29 @@ async function fetchCctv(): Promise<HotItem[]> {
 
 /** 海报补齐：芒果、央视这两家榜单里不带封面，用聚合站按片名精确匹配取一张图 */
 const posterCache = new Map<string, string>()
+const POSTER_STORE = 'hot-poster-cache'
+let posterHydrated = false
+
+/** 芒果/央视榜单的海报映射也落盘，重启后不用重新按片名去采集站找一遍 */
+async function hydratePosterCache(): Promise<void> {
+  if (posterHydrated) return
+  posterHydrated = true
+  const saved = await readStore<{ map?: Record<string, string> }>(POSTER_STORE, {})
+  for (const [k, v] of Object.entries(saved.map ?? {})) {
+    if (!posterCache.has(k)) posterCache.set(k, v)
+  }
+}
+
+function persistPosterCache(): void {
+  writeStore(POSTER_STORE, { map: Object.fromEntries(posterCache) })
+}
 
 function normalizeName(name: string): string {
   return name.replace(/[\s·:：!！?？'"《》()（）\[\]【】]/g, '').toLowerCase()
 }
 
 async function lookupPoster(title: string, sites: Site[]): Promise<string | undefined> {
+  await hydratePosterCache()
   const key = normalizeName(title)
   if (posterCache.has(key)) return posterCache.get(key) || undefined
   const want = key
@@ -407,6 +424,7 @@ async function lookupPoster(title: string, sites: Site[]): Promise<string | unde
       const pic = String(hit?.vod_pic ?? hit?.pic ?? '').trim()
       if (/^https?:\/\//.test(pic)) {
         posterCache.set(key, pic)
+        persistPosterCache()
         return pic
       }
     } catch {
@@ -414,6 +432,7 @@ async function lookupPoster(title: string, sites: Site[]): Promise<string | unde
     }
   }
   posterCache.set(key, '')
+  persistPosterCache()
   return undefined
 }
 

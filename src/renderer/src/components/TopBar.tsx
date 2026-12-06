@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useApp } from '@/store/useApp'
+import { useRefreshing } from '@/hooks/refreshBus'
 import { Icon } from './icons'
 
 export function TopBar(): JSX.Element {
@@ -10,6 +11,7 @@ export function TopBar(): JSX.Element {
   const syncAll = useApp((s) => s.syncAll)
   const syncing = useApp((s) => s.syncing)
 
+  const refreshing = useRefreshing()
   const [keyword, setKeyword] = useState('')
   const busy = Object.keys(syncing).length > 0
 
@@ -44,6 +46,12 @@ export function TopBar(): JSX.Element {
       </div>
 
       <div className="topbar-spacer" />
+
+      {refreshing > 0 ? (
+        <span className="top-refreshing" title="已先显示缓存，正在向片源拉最新一版">
+          <span className="spin" /> 正在刷新…
+        </span>
+      ) : null}
 
       <button
         type="button"

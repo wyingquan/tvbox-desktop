@@ -6,6 +6,7 @@ import { asArray, buildCmsUrl, isCmsOk } from './cms'
 import { fetchText, parseLooseJson } from './http'
 import { cmsItemToVod } from './search'
 import { extract, selectAll } from './htmlRules'
+import { readStore, writeStore } from './store'
 import { getSettings } from './settings'
 import { getSite, resolveHeader } from './sites'
 import { plainText } from '@shared/text'
@@ -41,11 +42,27 @@ export function parseLines(from: string, url: string, note = ''): Line[] {
   return lines
 }
 
+/**
+ * 采集站偶尔抽风：同一台机器上第一次 20s 超时，重试一次往往就通了。
+ * 首次超时后再给一次更长的机会，仍然失败才把错误抛给界面（界面另有「换其他片源」）。
+ */
+async function fetchDetailText(url: string, header: Record<string, string>, timeout: number): Promise<string> {
+  try {
+    return await fetchText(url, { header, timeout })
+  } catch (err) {
+    const name = (err as Error)?.name
+    const msg = (err as Error)?.message ?? ''
+    if (name !== 'AbortError' && !/abort|timeout|超时/i.test(msg)) throw err
+    await new Promise((r) => setTimeout(r, 1200))
+    return await fetchText(url, { header, timeout: Math.round(timeout * 2) })
+  }
+}
+
 async function detailCms(site: Site, vodId: string): Promise<VodDetail> {
   const timeout = site.timeout ?? (await getSettings()).timeout
   const url = buildCmsUrl(site, { ac: 'detail', ids: vodId })
   const header = await resolveHeader(site, url)
-  const text = await fetchText(url, { header, timeout })
+  const text = await fetchDetailText(url, header, timeout)
   const payload = parseLooseJson<Record<string, unknown>>(text)
   if (!isCmsOk(payload)) {
     throw new Error(`接口返回异常：${String(payload?.msg ?? 'code 非成功')}`)
@@ -161,10 +178,25 @@ export async function getVodDetail(siteKey: string, vodId: string): Promise<VodD
  * ------------------------------------------------------------------ */
 
 const speedCache = new Map<string, number>()
+const SPEED_STORE = 'source-speed-cache'
+let speedHydrated = false
+
+/** 测速结果也存下来：重启后第一次进详情页就能按上次的快慢排序 */
+async function hydrateSpeedCache(): Promise<void> {
+  if (speedHydrated) return
+  speedHydrated = true
+  const saved = await readStore<{ map?: Record<string, number> }>(SPEED_STORE, {})
+  for (const [k, v] of Object.entries(saved.map ?? {})) speedCache.set(k, v)
+}
+
+function persistSpeedCache(): void {
+  writeStore(SPEED_STORE, { map: Object.fromEntries(speedCache) })
+}
 
 export async function measureSourceSpeeds(
   items: Array<{ siteKey: string; vodId: string }>
 ): Promise<Record<string, number>> {
+  await hydrateSpeedCache()
   const out: Record<string, number> = {}
   await Promise.all(
     items.map(async (item) => {
@@ -186,5 +218,6 @@ export async function measureSourceSpeeds(
       }
     })
   )
+  persistSpeedCache()
   return out
 }

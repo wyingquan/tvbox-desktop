@@ -4,6 +4,7 @@ import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
 import { readList, writeList } from '../hooks/useListCache'
+import { beginRefresh, endRefresh } from '../hooks/refreshBus'
 import { useWatchedTitles } from '@/hooks/useWatched'
 import type { HotBoard, HotData, HotItem, HotPlatform } from '@shared/types'
 
@@ -94,17 +95,20 @@ export function Doc(): JSX.Element {
   const [platform, setPlatform] = useState<HotPlatform | 'all'>('all')
 
   const load = useCallback(
-    async (force: boolean): Promise<void> => {
+    async (force: boolean, silent = false): Promise<void> => {
+      if (silent) beginRefresh()
       setLoading(!readList<HotData>('doc'))
       setError('')
       try {
         const next = await window.api.doc.get(force)
         setData(next)
         writeList('doc', next)
-        if (force) notify('纪录片已刷新', 'success')
+        if (force && !silent) notify('纪录片已刷新', 'success')
       } catch (err) {
-        setError((err as Error).message)
+        // 静默刷新失败就继续用缓存，别打断浏览；真没内容时才把错误亮出来
+        if (!silent) setError((err as Error).message)
       } finally {
+        if (silent) endRefresh()
         setLoading(false)
       }
     },
@@ -113,7 +117,7 @@ export function Doc(): JSX.Element {
 
   // 有缓存也照样发一次请求：缓存立刻显示，网络结果回来后静默替换
   useEffect(() => {
-    void load(false)
+    void load(true, true)
   }, [load])
 
   useEffect(

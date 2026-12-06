@@ -478,11 +478,41 @@ export interface SearchResponse {
   results: SiteSearchResult[]
 }
 
+/** B站单个视频（自己粘 BV 号收进来的） */
+export interface BiliVideoItem {
+  bvid: string
+  title: string
+  pic?: string
+  owner?: string
+  /** 秒 */
+  duration?: number
+  pubdate?: number
+  addedAt: number
+}
+
+export interface BiliVideoPlay {
+  url: string
+  quality: number
+  format: string
+  expiresIn: number
+}
+
 export interface PlayerInfo {
   name: string
   path: string
   /** scan = 扫常见安装路径找到的；registry = 从系统文件关联里问出来的；manual = 设置里手填的 */
   source?: 'scan' | 'registry' | 'manual'
+}
+
+/** 播放前预检结果：把「地区被拒 / 线路失效」这类结论提前翻译成人话 */
+export interface ProbeResult {
+  ok: boolean
+  status: number
+  kind?: 'hls' | 'video' | 'page'
+  /** 硬拦截（地区/版权封锁），换播放器也没用 */
+  blocked?: boolean
+  reason?: string
+  clientIp?: string
 }
 
 export interface SearchOptions {
@@ -790,4 +820,21 @@ export interface AiFindResult {
   ms: number
   items: AiFindItem[]
   note?: string
+}
+
+/** 成人空间扩展片单（豆瓣题材标签聚合而来） */
+export interface MatureAutoItem {
+  id: string
+  name: string
+  rate?: string
+  cover?: string
+  meta?: string
+  url: string
+  /** 中文分类：情欲 / 犯罪 / 心理 / 社会 / 邪典 */
+  category: string
+}
+
+export interface MatureAutoResult {
+  updatedAt: number
+  items: MatureAutoItem[]
 }

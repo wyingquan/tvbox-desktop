@@ -4,6 +4,7 @@ import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
 import { readList, writeList } from '../hooks/useListCache'
+import { beginRefresh, endRefresh } from '../hooks/refreshBus'
 import { useWatchedTitles } from '@/hooks/useWatched'
 import type { DoubanPage } from '@shared/types'
 
@@ -93,7 +94,8 @@ export function Douban(): JSX.Element {
   const key = `${type}|${tag}|${genre}|${year}|${page}`
 
   const load = useCallback(
-    async (force: boolean): Promise<void> => {
+    async (force: boolean, silent = false): Promise<void> => {
+      if (silent) beginRefresh()
       const id = ++reqId.current
       const cacheKey = `douban:${type}|${tag}|${genre}|${year}|${page}`
       const cached = readList<DoubanPage>(cacheKey)
@@ -112,11 +114,13 @@ export function Douban(): JSX.Element {
         if (!next.hasMore) setMaxPage(query.page)
         setData(next)
         writeList(cacheKey, next)
-        if (force) notify('豆瓣已刷新', 'success')
+        if (force && !silent) notify('豆瓣已刷新', 'success')
       } catch (err) {
         if (id !== reqId.current) return
-        setError((err as Error).message)
+        // 静默刷新失败就继续用缓存，别打断浏览；真没内容时才把错误亮出来
+        if (!silent) setError((err as Error).message)
       } finally {
+        if (silent) endRefresh()
         if (id === reqId.current) setLoading(false)
       }
     },
@@ -124,7 +128,7 @@ export function Douban(): JSX.Element {
   )
 
   useEffect(() => {
-    void load(false)
+    void load(true, true)
   }, [load])
 
   useEffect(

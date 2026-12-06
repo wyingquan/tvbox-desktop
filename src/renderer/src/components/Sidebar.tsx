@@ -25,6 +25,8 @@ export function Sidebar(): JSX.Element {
     { to: '/douban', label: '豆瓣电影', icon: 'star' },
     { to: '/catalog', label: '资源库', icon: 'download' },
     { to: '/ai-find', label: 'AI 找片', icon: 'sparkle' },
+    { to: '/nostalgia', label: '80 后专题', icon: 'clock' },
+    { to: '/mature', label: '成人空间', icon: 'alert' },
     { to: '/bili', label: 'B站导航', icon: 'play' },
     { to: '/overseas', label: '美日韩剧', icon: 'grid' },
     { to: '/actors', label: '演员专题', icon: 'star' },

@@ -8,6 +8,19 @@ import { getSites, resolveHeader } from './sites'
 
 const DEFAULT_LIMIT = 30
 
+/**
+ * 采集站里混着一堆体育录像（足球/NBA 全场回放之类），聚合搜索一搜就冒出来，
+ * 和看剧完全无关。按分类名和标题把这类结果剔掉。
+ */
+const SPORT_TYPE = /(体育|足球|篮球|NBA|CBA|网球|斯诺克|台球|赛事|赛程|录像|回放|直播)/i
+const SPORT_NAME = /(全场录像|比赛录像|赛事回放|集锦|全场回放|高清直播|录像回放|第\d+轮)/i
+
+function looksLikeSport(v: Vod): boolean {
+  if (v.type_name && SPORT_TYPE.test(v.type_name)) return true
+  if (SPORT_NAME.test(v.vod_name)) return true
+  return false
+}
+
 /** 搜索请求的取消令牌：发起新搜索时旧的那一批会自行停下 */
 let currentToken = 0
 
@@ -112,7 +125,7 @@ export async function searchSite(
     const timeout = site.timeout ?? (await getSettings()).timeout
     let list: Vod[]
     if (site.type === 3 || site.type === 4) {
-      list = await searchCms(site, wd, limit, timeout)
+      list = (await searchCms(site, wd, limit, timeout)).filter((v) => !looksLikeSport(v))
     } else if (site.type === 1) {
       list = await searchHtml(site, wd, limit, timeout)
     } else {

@@ -12,11 +12,23 @@ import { readStore, writeStore } from './store'
  * 站方对突发请求会直接断连，因此这里请求串行 + 短缓存，失败重试一次。
  */
 
-const API = 'https://cj.lziapi.com/api.php/provide/vod/'
+/**
+ * 备用采集站：主站挂掉（域名解析不到 / 连不上）时按顺序换下一家。
+ * 各站的分类 id 不一样，所以换站之后旧的页面缓存和分类缓存都要作废。
+ */
+const APIS = [
+  'https://api.ffzyapi.com/api.php/provide/vod',
+  'https://sdzyapi.com/api.php/provide/vod',
+  'https://api.wujinapi.com/api.php/provide/vod',
+  'https://www.hongniuzy2.com/api.php/provide/vod',
+  'https://cj.lziapi.com/api.php/provide/vod'
+]
+let activeApi = APIS[0]
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const PAGE_SIZE = 20
-const PAGE_TTL = 10 * 60 * 1000
+// 片单变动慢，缓存久一点：6 小时内翻页、切换分类都不再打网络，点「刷新」可强制更新
+const PAGE_TTL = 6 * 60 * 60 * 1000
 const CLASS_TTL = 24 * 60 * 60 * 1000
 const STORE = 'catalog-cache'
 
@@ -86,9 +98,17 @@ async function hydrate(): Promise<void> {
   if (loaded) return
   loaded = true
   const saved = await readStore<{
+    api?: string
     pages?: Record<string, { at: number; page: CatalogPage }>
     classes?: { at: number; list: CatalogClass[] }
   }>(STORE, {})
+  // 缓存是上一家站的（分类 id、条目 id 都对不上），直接丢掉
+  if (saved.api && saved.api !== activeApi) {
+    pageMemory = {}
+    classMemory = null
+    activeApi = saved.api
+    return
+  }
   pageMemory = saved.pages ?? {}
   classMemory = saved.classes ?? null
 }
@@ -100,33 +120,49 @@ function serial<T>(job: () => Promise<T>): Promise<T> {
   return run
 }
 
-async function getJson<T>(url: string): Promise<T> {
+async function getJson<T>(url: string, timeout: number): Promise<T> {
+  const text = await fetchText(url, {
+    timeout,
+    header: { 'User-Agent': UA, Accept: 'application/json, text/plain, */*' }
+  })
+  return JSON.parse(text) as T
+}
+
+/**
+ * 挨个站试过去：第一家不通就换下一家，换成功就把 activeApi 挪过去。
+ * 换站意味着分类 id 变了，调用方要顺手清掉旧缓存。
+ */
+async function apiGet<T>(qs: string): Promise<T> {
+  const order = [activeApi, ...APIS.filter((a) => a !== activeApi)]
   let lastErr: unknown
-  for (let i = 0; i < 2; i++) {
+  for (const base of order) {
     try {
-      const text = await fetchText(url, {
-        timeout: 20,
-        header: { 'User-Agent': UA, Accept: 'application/json, text/plain, */*' }
-      })
-      return JSON.parse(text) as T
+      const raw = await serial(() => getJson<T>(`${base}?${qs}`, 8))
+      if (raw === null || typeof raw !== 'object') throw new Error('返回格式不对')
+      if (base !== activeApi) {
+        console.warn(`[catalog] 换到备用站 ${base}`)
+        activeApi = base
+        pageMemory = {}
+        classMemory = null
+      }
+      return raw
     } catch (err) {
       lastErr = err
-      await new Promise((r) => setTimeout(r, 1200))
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error('资源库接口没响应')
+  throw lastErr instanceof Error ? lastErr : new Error('资源库接口都没响应')
 }
 
 export async function getCatalogClasses(force = false): Promise<CatalogClass[]> {
   await hydrate()
   if (!force && classMemory && Date.now() - classMemory.at < CLASS_TTL) return classMemory.list
-  const raw = await serial(() => getJson<RawClasses>(`${API}?ac=list`))
+  const raw = await apiGet<RawClasses>('ac=list')
   const list = (raw.class ?? [])
     .filter((c) => c.type_id && c.type_name && !BLOCKED_TYPES.has(c.type_id))
     .map((c) => ({ id: c.type_id as number, name: c.type_name as string }))
   if (list.length) {
     classMemory = { at: Date.now(), list }
-    writeStore(STORE, { pages: pageMemory, classes: classMemory })
+    writeStore(STORE, { api: activeApi, pages: pageMemory, classes: classMemory })
   }
   return list
 }
@@ -146,7 +182,7 @@ export async function getCatalogPage(
   if (typeId) qs.set('t', String(typeId))
   if (/^\d{4}$/.test(year)) qs.set('year', year)
 
-  const raw = await serial(() => getJson<RawList>(`${API}?${qs.toString()}`))
+  const raw = await apiGet<RawList>(qs.toString())
   const total = Number(raw.total ?? 0) || 0
   const pageCount = Math.max(1, Number(raw.pagecount ?? 0) || Math.ceil(total / PAGE_SIZE) || 1)
   const items = (raw.list ?? [])
@@ -155,7 +191,8 @@ export async function getCatalogPage(
       const item: CatalogItem = {
         id: String(r.vod_id),
         title: r.vod_name,
-        pic: r.vod_pic?.replace(/^http:/, 'https:'),
+        // 采集站的图地址常带 `#err#err` 尾巴（抓取失败留下的），不剥掉浏览器整条 URL 都当无效
+        pic: r.vod_pic?.replace(/#.*$/, '').replace(/^http:/, 'https:'),
         remarks: r.vod_remarks,
         year: r.vod_year,
         area: r.vod_area,
@@ -184,6 +221,6 @@ export async function getCatalogPage(
       delete pageMemory[k]
     }
   }
-  writeStore(STORE, { pages: pageMemory, classes: classMemory ?? undefined })
+  writeStore(STORE, { api: activeApi, pages: pageMemory, classes: classMemory ?? undefined })
   return result
 }

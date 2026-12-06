@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { VodCard } from '@/components/VodCard'
+import { useNavigate } from 'react-router-dom'
+import { hydratePrefs, readPref, writePref } from '@/hooks/usePrefs'
 import { Icon } from '@/components/icons'
+import { endTask, updateTask } from '@/store/activity'
 import { mergeResults, useApp } from '@/store/useApp'
 import { normalizeName } from '@/utils/normalize'
 import type { CategoryBucket } from '@shared/types'
@@ -19,6 +22,7 @@ function warm(bucket: string, sub = '', year = ''): void {
 }
 
 export function Search(): JSX.Element {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const sites = useApp((s) => s.sites)
   const search = useApp((s) => s.search)
@@ -41,12 +45,15 @@ export function Search(): JSX.Element {
   /** 用户主动点了「分类目录」：这时不自动选分类，让他自己挑 */
   const [catalogOpen, setCatalogOpen] = useState(false)
   /** 分类浏览的结果用「只有标题」的紧凑列表显示（图片要加载，翻页时慢，标题更快扫） */
-  const [titleOnly, setTitleOnly] = useState(
-    () => localStorage.getItem('tvbox.browseTitleOnly') === '1'
+  const [titleOnly, setTitleOnly] = useState(() =>
+    Boolean(readPref<boolean>('tvbox.browseTitleOnly', false))
   )
+  useEffect(() => {
+    void hydratePrefs().then(() => setTitleOnly(Boolean(readPref<boolean>('tvbox.browseTitleOnly', false))))
+  }, [])
   const switchView = (only: boolean): void => {
     setTitleOnly(only)
-    localStorage.setItem('tvbox.browseTitleOnly', only ? '1' : '0')
+    writePref('tvbox.browseTitleOnly', only)
   }
   /** 已经发起过的关键词，避免 URL 变化重复触发 */
   const lastRun = useRef('')
@@ -171,6 +178,20 @@ export function Search(): JSX.Element {
   const busy = isBrowsing ? browse.running : search.running
   const progressTotal = search.total || usable.length
 
+  // 状态栏跟着显示「正在聚合搜索「xx」3/9 个站点」
+  useEffect(() => {
+    if (isBrowsing) {
+      if (browse.running) updateTask(`正在浏览分类 ${browse.done}/${browse.total || '…'} 个站点`)
+      else endTask()
+      return
+    }
+    if (search.running) {
+      updateTask(`正在聚合搜索「${search.wd}」${search.done}/${progressTotal || '…'} 个站点`)
+    } else {
+      endTask()
+    }
+  }, [isBrowsing, browse.running, browse.done, browse.total, search.running, search.done, search.wd, progressTotal])
+
   // ---------- 一屏一页：按列表区域宽高量出「一屏能放几张」 ----------
   // 量的时候不看内容（内容多少取决于上一轮量出来的结果），只看容器：
   // 能用的高度 = 视口高 − 网格顶部 − 底部翻页条 − 一点呼吸空间。
@@ -261,6 +282,18 @@ export function Search(): JSX.Element {
           </div>
         </div>
         <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              // 从详情页 / 专题页点片名进来时，返回就是回到原来那一页；没有历史就回首页
+              if (window.history.length > 1) navigate(-1)
+              else navigate('/')
+            }}
+            title="返回上一页"
+          >
+            <Icon name="chevron-left" size={13} /> 返回
+          </button>
           {search.running ? (
             <span className="text-3 fs-13 hstack" style={{ gap: 8 }}>
               <span className="spin" />

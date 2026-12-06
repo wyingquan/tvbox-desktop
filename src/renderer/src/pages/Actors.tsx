@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { readList, writeList } from '../hooks/useListCache'
+import { beginRefresh, endRefresh } from '../hooks/refreshBus'
 import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import type { ActorProfile, ActorTopic } from '@shared/types'
@@ -21,7 +22,8 @@ export function Actors(): JSX.Element {
   const [age, setAge] = useState('all')
   const [openBio, setOpenBio] = useState<Record<string, boolean>>({})
 
-  const load = useCallback(async (force: boolean): Promise<void> => {
+  const load = useCallback(async (force: boolean, silent = false): Promise<void> => {
+    if (silent) beginRefresh()
     setLoading(!readList<ActorTopic>('actors'))
     setError('')
     try {
@@ -29,14 +31,16 @@ export function Actors(): JSX.Element {
       setData(next)
       writeList('actors', next)
     } catch (err) {
-      setError((err as Error).message)
+      // 静默刷新失败就继续用缓存，别打断浏览；真没内容时才把错误亮出来
+      if (!silent) setError((err as Error).message)
     } finally {
+      if (silent) endRefresh()
       setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    void load(false)
+    void load(true, true)
   }, [load])
 
   // 介绍是后台分批补的，每补完一批主进程就推一版新专题过来

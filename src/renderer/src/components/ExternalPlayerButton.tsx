@@ -89,6 +89,14 @@ export function ExternalPlayerButton({
     if (!url) return
     setOpening(player.path)
     try {
+      // 采集站 CDN 会按地区拦人，直接丢给 IINA 只会弹「无法打开文件或流媒体」，
+      // 看着像播放器坏了。开局先自己请求一小段，被硬拦截就直接说清楚。
+      const probe = await window.api.player.probe(url)
+      if (!probe.ok && probe.blocked) {
+        notify(probe.reason ?? '这条线路打不开', 'danger')
+        onDone?.(probe.reason ?? '这条线路打不开', 'danger')
+        return
+      }
       await window.api.player.open(url, title, player.path)
       const msg = `已交给外部播放器：${player.name}`
       if (history) {

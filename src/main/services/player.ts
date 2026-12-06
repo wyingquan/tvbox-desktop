@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { PlayerInfo } from '@shared/types'
+import { DEFAULT_UA } from './http'
 import { getSettings } from './settings'
+import { headersFor } from './streamResolve'
 
 /**
  * 外部播放器接入。
@@ -258,6 +260,84 @@ export async function resolvePlayer(): Promise<string | null> {
   }
   const found = await detectPlayers()
   return found[0]?.path ?? null
+}
+
+export interface ProbeResult {
+  /** 真实请求能不能拿到内容 */
+  ok: boolean
+  status: number
+  /** 拿到了内容但不是播放列表/视频流 */
+  kind?: 'hls' | 'video' | 'page'
+  /** 「这条线路肯定打不开」——地区/版权封锁这类硬拦截 */
+  blocked?: boolean
+  /** 给界面直接显示的一句话原因 */
+  reason?: string
+  /** 服务端看到的我们这边的出口 IP，排查地区限制时最关键 */
+  clientIp?: string
+}
+
+/**
+ * 播放前预检。
+ *
+ * 采集站的 CDN 普遍做地区封锁：出口 IP 不在允许范围时直接回 403
+ * `The region has been denied.`（页面的 `<address>` 里还会带上它看到的客户端 IP）。
+ * 这种地址丢给 IINA / VLC 只会弹「无法打开文件或流媒体」，用户以为是播放器坏了。
+ * 所以先自己请求一小段，把「地区被拒」这类结论直接翻译成人话。
+ */
+export async function probePlayable(rawUrl: string): Promise<ProbeResult> {
+  const url = (rawUrl ?? '').trim()
+  if (!/^https?:/i.test(url)) return { ok: true, status: 0 }
+
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 12000)
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Range: 'bytes=0-2047',
+        ...(headersFor(url) ?? {})
+      }
+    })
+    const type = (res.headers.get('content-type') ?? '').toLowerCase()
+
+    if (res.ok) {
+      const buf = Buffer.from(await res.arrayBuffer()).subarray(0, 2048)
+      const head = buf.toString('latin1')
+      if (/#EXTM3U/.test(head)) return { ok: true, status: res.status, kind: 'hls' }
+      if (type.startsWith('video/') || type.includes('octet-stream') || type.includes('mp2t')) {
+        return { ok: true, status: res.status, kind: 'video' }
+      }
+      return { ok: true, status: res.status, kind: 'page' }
+    }
+
+    let body = ''
+    try {
+      body = (await res.text()).slice(0, 800)
+    } catch {
+      body = ''
+    }
+    const ip = /Connection:\s*([\d.]+)\s*\(Client\)/i.exec(body)?.[1]
+    const regionDenied = /region has been denied|地区|geo[- ]?block/i.test(body)
+
+    if (regionDenied || res.status === 451 || res.status === 403) {
+      return {
+        ok: false,
+        status: res.status,
+        blocked: true,
+        clientIp: ip,
+        reason: regionDenied
+          ? `这条线路按地区拒绝了我们当前的网络出口${ip ? `（出口 IP ${ip}）` : ''}，换播放器也一样，得换出口或换源`
+          : `线路回 ${res.status}，多半是防盗链/地区限制，换播放器也一样`
+      }
+    }
+    return { ok: false, status: res.status, reason: `线路回 ${res.status}，可能已经失效` }
+  } catch (err) {
+    const msg = (err as Error).name === 'AbortError' ? '请求超时' : (err as Error).message
+    return { ok: false, status: 0, reason: `连不上（${msg}）` }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export interface OpenPlayerResult {

@@ -5,6 +5,7 @@ import { Poster } from '@/components/Poster'
 import { AiStory } from '@/components/AiStory'
 import { ExternalPlayerButton } from '@/components/ExternalPlayerButton'
 import { Icon } from '@/components/icons'
+import { beginTask, endTask } from '@/store/activity'
 import { detailKey, findSourceGroup, libraryKey, toFavoriteInput, useApp } from '@/store/useApp'
 import { pickPlayableLine } from '@/utils/media'
 import { plainText } from '@shared/text'
@@ -54,6 +55,7 @@ export function Detail(): JSX.Element {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [lineIndex, setLineIndex] = useState(0)
+  const [retryTick, setRetryTick] = useState(0)
   const [descOpen, setDescOpen] = useState(false)
   const [reversed, setReversed] = useState(false)
 
@@ -92,23 +94,27 @@ export function Detail(): JSX.Element {
     setError('')
     setLineIndex(0)
     setDescOpen(false)
+    beginTask(`正在读取《${preview?.name ?? '影片'}》详情`)
     loadDetail(siteKey, vodId)
       .then((d) => {
         if (!alive) return
         // 默认选中第一条「地址看起来能直接播」的线路，避免落到分享页上黑屏
         setLineIndex(pickPlayableLine(d.lines))
         setLoading(false)
+        endTask()
       })
       .catch((err: Error) => {
         if (alive) {
           setError(err.message)
           setLoading(false)
+          endTask()
         }
       })
     return () => {
       alive = false
+      endTask()
     }
-  }, [siteKey, vodId, loadDetail])
+  }, [siteKey, vodId, loadDetail, retryTick, preview?.name])
 
   /** 简介：采集站给的是半截 HTML，上屏前统一洗成纯文本（去标签、解 &nbsp; 这类实体） */
   const desc = useMemo(() => plainText(detail?.vod_content), [detail?.vod_content])
@@ -236,12 +242,18 @@ export function Detail(): JSX.Element {
           desc={error}
           actions={
             <>
-              <button type="button" className="btn" onClick={() => navigate(-1)}>
-                返回
+              <button type="button" className="btn" onClick={() => setRetryTick((n) => n + 1)}>
+                <Icon name="refresh" size={13} /> 重试
               </button>
-              <Link className="btn" to="/sites">
-                检查影视源
-              </Link>
+              {preview?.name ? (
+                <Link className="btn" to={`/search?wd=${encodeURIComponent(preview.name)}`}>
+                  换其他片源
+                </Link>
+              ) : (
+                <Link className="btn" to="/sites">
+                  检查影视源
+                </Link>
+              )}
             </>
           }
         />

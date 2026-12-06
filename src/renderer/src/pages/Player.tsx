@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/EmptyState'
 import { Poster } from '@/components/Poster'
 import { ExternalPlayerButton } from '@/components/ExternalPlayerButton'
 import { Icon } from '@/components/icons'
+import { beginTask, endTask, updateTask } from '@/store/activity'
 import { detailKey, findSourceGroup, useApp } from '@/store/useApp'
 import { createArt } from '@/utils/artplayer'
 import { isDirectMedia, isHls, pickPlayableLine } from '@/utils/media'
@@ -58,18 +59,24 @@ export function Player(): JSX.Element {
     let alive = true
     setLoading(true)
     setError('')
+    beginTask(`正在打开《${detail?.vod_name ?? '影片'}》播放页`)
     loadDetail(siteKey, vodId)
       .then(() => {
-        if (alive) setLoading(false)
+        if (alive) {
+          setLoading(false)
+          endTask()
+        }
       })
       .catch((err: Error) => {
         if (alive) {
           setError(err.message)
           setLoading(false)
+          endTask()
         }
       })
     return () => {
       alive = false
+      endTask()
     }
   }, [siteKey, vodId, loadDetail])
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
+import { StatusBar } from '@/components/StatusBar'
 import { Toasts } from '@/components/Toasts'
 import { Icon } from '@/components/icons'
 import { useApp } from '@/store/useApp'
@@ -10,6 +11,8 @@ import { Hot } from '@/pages/Hot'
 import { Exclusive } from '@/pages/Exclusive'
 import { Doc } from '@/pages/Doc'
 import { Douban } from '@/pages/Douban'
+import { Nostalgia } from './pages/Nostalgia'
+import { Mature } from './pages/Mature'
 import { Actors } from '@/pages/Actors'
 import { Catalog } from '@/pages/Catalog'
 import { AiFind } from '@/pages/AiFind'
@@ -63,6 +66,8 @@ export default function App(): JSX.Element {
             <Route path="/actors" element={<Actors />} />
             <Route path="/search" element={<Search />} />
             <Route path="/detail/:siteKey/:vodId" element={<Detail />} />
+            <Route path="/nostalgia" element={<Nostalgia />} />
+            <Route path="/mature" element={<Mature />} />
             <Route path="/play/:siteKey/:vodId/:lineIndex/:epIndex" element={<Player />} />
             <Route path="/live" element={<Live />} />
             <Route path="/library" element={<Library />} />
@@ -71,6 +76,7 @@ export default function App(): JSX.Element {
             <Route path="*" element={noSources ? <FirstRun /> : <Home />} />
           </Routes>
         </main>
+        <StatusBar />
       </div>
       <Toasts />
     </div>

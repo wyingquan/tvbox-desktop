@@ -4,6 +4,7 @@ import { Icon } from '@/components/icons'
 import { Poster } from '@/components/Poster'
 import { useApp } from '@/store/useApp'
 import { readList, writeList } from '../hooks/useListCache'
+import { beginRefresh, endRefresh } from '../hooks/refreshBus'
 import { useWatchedTitles } from '@/hooks/useWatched'
 import type { HotBoard, HotData, HotItem, HotPlatform } from '@shared/types'
 
@@ -114,17 +115,20 @@ export function Hot(): JSX.Element {
   const [filter, setFilter] = useState<KindFilter>('all')
 
   const load = useCallback(
-    async (force: boolean): Promise<void> => {
+    async (force: boolean, silent = false): Promise<void> => {
+      if (silent) beginRefresh()
       setLoading(!readList<HotData>('hot'))
       setError('')
       try {
         const next = await window.api.hot.get(force)
         setData(next)
         writeList('hot', next)
-        if (force) notify('榜单已刷新', 'success')
+        if (force && !silent) notify('榜单已刷新', 'success')
       } catch (err) {
-        setError((err as Error).message)
+        // 静默刷新失败就继续用缓存，别打断浏览；真没内容时才把错误亮出来
+        if (!silent) setError((err as Error).message)
       } finally {
+        if (silent) endRefresh()
         setLoading(false)
       }
     },
@@ -133,7 +137,7 @@ export function Hot(): JSX.Element {
 
   // 有缓存也照样发一次请求：缓存立刻显示，网络结果回来后静默替换
   useEffect(() => {
-    void load(false)
+    void load(true, true)
   }, [load])
 
   // 主进程补完海报会推一版新数据过来，就地替换
