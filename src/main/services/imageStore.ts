@@ -25,10 +25,21 @@ const TABLE = `
 
 const MAX_ROWS = 4000
 const MAX_BYTES = 320 * 1024 * 1024
-const MAX_CONCURRENT = 5
+// 图床不像视频 CDN 那样按连接限速，多开几路能明显缩短「一屏海报铺满」的时间。
+// 实测 12 路不会把源站打出 429，而 5 路时一张卡 20s 的坏图会白占一个槽。
+const MAX_CONCURRENT = 12
 const MEMORY_MAX = 300
 
 const mem = new Map<string, string>()
+/**
+ * 抓失败的地址先记一笔，半小时内不再重试。
+ *
+ * 实测有的采集站图床是「连得上但永远下不完」，这类图 8 秒超时后返回空，
+ * 界面退回直连；问题是下次进同一页它又会重新抓一遍，整屏就被这几张拖住。
+ * 负缓存只影响主进程这条链路（直连兜底照旧），半小时后自动重试。
+ */
+const FAIL_TTL = 30 * 60 * 1000
+const failed = new Map<string, number>()
 const inflight = new Map<string, Promise<string>>()
 let active = 0
 const waiting: Array<() => void> = []
@@ -141,7 +152,9 @@ async function download(url: string): Promise<string> {
     Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
     ...(headersFor(url) ?? {})
   }
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) })
+  // 单张图 8 秒还没下完基本就是坏图：实测同一个图床正常图 1s 内返回，
+  // 卡住的那些 20s 也只会拿到半截，白占并发槽还拖着整屏不铺满
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const mime = mimeOf(res.headers.get('content-type') ?? '', url)
   const buf = Buffer.from(await res.arrayBuffer())
@@ -181,6 +194,9 @@ export async function imageDataUrl(rawUrl: string): Promise<string> {
 
   const hit = mem.get(url)
   if (hit) return hit
+  const retryAt = failed.get(url)
+  if (retryAt && retryAt > Date.now()) return ''
+  if (retryAt) failed.delete(url)
   const running = inflight.get(url)
   if (running) return running
 
@@ -207,6 +223,7 @@ export async function imageDataUrl(rawUrl: string): Promise<string> {
     try {
       return await download(url)
     } catch {
+      failed.set(url, Date.now() + FAIL_TTL)
       return ''
     } finally {
       release()
